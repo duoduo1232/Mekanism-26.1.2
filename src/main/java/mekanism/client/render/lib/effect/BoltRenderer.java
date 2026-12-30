@@ -4,6 +4,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +17,7 @@ import mekanism.common.lib.effect.BoltEffect.FadeFunction.RenderBounds;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -38,6 +41,52 @@ public class BoltRenderer {
         synchronized (boltOwners) {
             return boltOwners.values().stream().anyMatch(data -> !data.bolts.isEmpty());
         }
+    }
+
+    public List<BoltQuadSnapshot> extractSnapshot(long gameTime, float partialTicks, @Nullable Vec3 cameraPos, boolean advanceTime) {
+        Timestamp timestamp = new Timestamp(gameTime, partialTicks);
+        boolean refresh = advanceTime && timestamp.isPassed(refreshTimestamp, 1 / REFRESH_TIME);
+        if (refresh) {
+            refreshTimestamp = timestamp;
+        }
+        List<BoltQuadSnapshot> snapshots = new ArrayList<>();
+        synchronized (boltOwners) {
+            for (Iterator<Map.Entry<Object, BoltOwnerData>> iter = boltOwners.entrySet().iterator(); iter.hasNext(); ) {
+                Map.Entry<Object, BoltOwnerData> entry = iter.next();
+                BoltOwnerData data = entry.getValue();
+                // tick our bolts based on the refresh rate, removing if they're now finished
+                if (refresh) {
+                    tickAndRemove(data, timestamp);
+                }
+                if (advanceTime && data.bolts.isEmpty() && data.lastBolt != null && data.lastBolt.getSpawnFunction().isConsecutive()) {
+                    data.addBolt(new BoltInstance(data.lastBolt, timestamp), timestamp, random);
+                }
+                for (BoltInstance bolt : data.bolts) {
+                    bolt.collect(snapshots, timestamp, cameraPos);
+                }
+
+                if (advanceTime && data.bolts.isEmpty() && timestamp.isPassed(data.lastUpdateTimestamp, MAX_OWNER_TRACK_TIME)) {
+                    iter.remove();
+                }
+            }
+        }
+        return snapshots.isEmpty() ? Collections.emptyList() : List.copyOf(snapshots);
+    }
+
+    public static void submit(List<BoltQuadSnapshot> quads, PoseStack poseStack, SubmitNodeCollector nodeCollector) {
+        if (quads.isEmpty()) {
+            return;
+        }
+        nodeCollector.submitCustomGeometry(poseStack, MekanismRenderType.MEK_LIGHTNING, (pose, buffer) -> {
+            Matrix4f matrix = pose.pose();
+            for (BoltQuadSnapshot quad : quads) {
+                int argb = quad.argb();
+                for (Vec3 v : quad.vertices()) {
+                    buffer.addVertex(matrix, (float) v.x, (float) v.y, (float) v.z)
+                          .setColor(argb);
+                }
+            }
+        });
     }
 
     public void render(long gameTime, float partialTicks, PoseStack matrixStack, MultiBufferSource bufferIn) {
@@ -72,6 +121,9 @@ public class BoltRenderer {
                 }
             }
         }
+    }
+
+    public record BoltQuadSnapshot(List<Vec3> vertices, int argb) {
     }
 
     private static void tickAndRemove(BoltOwnerData data, Timestamp timestamp) {
@@ -130,6 +182,20 @@ public class BoltRenderer {
             this.bolt = bolt;
             this.renderQuads = bolt.generate();
             this.createdTimestamp = timestamp;
+        }
+
+        public void collect(List<BoltQuadSnapshot> out, Timestamp timestamp, @Nullable Vec3 cameraPos) {
+            float lifeScale = timestamp.subtract(createdTimestamp).value() / bolt.getLifespan();
+            RenderBounds bounds = bolt.getFadeFunction().getRenderBounds(renderQuads.size(), lifeScale);
+            int argb = bolt.getColor().argb();
+            for (int i = bounds.start(); i < bounds.end(); i++) {
+                List<Vec3> vecs = renderQuads.get(i).getVecs();
+                List<Vec3> shifted = new ArrayList<>(vecs.size());
+                for (Vec3 v : vecs) {
+                    shifted.add(cameraPos == null ? v : v.subtract(cameraPos));
+                }
+                out.add(new BoltQuadSnapshot(shifted, argb));
+            }
         }
 
         public void render(Matrix4f matrix, VertexConsumer buffer, Timestamp timestamp, @Nullable Vec3 cameraPos) {
