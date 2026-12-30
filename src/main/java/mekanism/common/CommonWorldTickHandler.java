@@ -1,7 +1,5 @@
 package mekanism.common;
 
-import it.unimi.dsi.fastutil.objects.Object2IntMap;
-import it.unimi.dsi.fastutil.objects.Object2IntMaps;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import java.util.Deque;
 import java.util.LinkedList;
@@ -14,7 +12,7 @@ import mekanism.common.content.qio.IQIOCraftingWindowHolder;
 import mekanism.common.inventory.container.item.PortableQIODashboardContainer;
 import mekanism.common.lib.frequency.FrequencyControllerManager;
 import mekanism.common.lib.radiation.RadiationManager;
-import mekanism.common.util.WorldUtils;
+import mekanism.common.registries.MekanismAttachmentTypes;
 import mekanism.common.world.GenHandler;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -27,9 +25,12 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -39,10 +40,6 @@ public class CommonWorldTickHandler {
 
     private static final long maximumDeltaTimeNanoSecs = 16_000_000; // 16 milliseconds
 
-    //TODO: I believe this may be fine as is with just the load and save methods being synchronized
-    // but there is a chance this is not the case in which case we should adjust how this is done
-    @Nullable
-    private Map<Identifier, Object2IntMap<ChunkPos>> chunkVersions;//TODO - 26.1 move this to chunk attachment
     @Nullable
     private Map<Identifier, Queue<ChunkPos>> chunkRegenMap;//TODO - 26.1: move this to a level attachment
     public static boolean flushTagAndRecipeCaches;
@@ -69,7 +66,6 @@ public class CommonWorldTickHandler {
 
     public void resetChunkData() {
         chunkRegenMap = null;
-        chunkVersions = null;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -106,43 +102,27 @@ public class CommonWorldTickHandler {
         }
     }
 
-    //TODO - 26.1 move this to chunk attachment
-    /*@SubscribeEvent(priority = EventPriority.HIGHEST)
-    public synchronized void chunkSave(ChunkDataEvent.Save event) {
-        LevelAccessor world = event.getLevel();
-        if (!world.isClientSide() && world instanceof Level level) {
-            int chunkVersion = MekanismConfig.world.userGenVersion.get();
-            if (chunkVersions != null) {
-                chunkVersion = chunkVersions.getOrDefault(level.dimension().identifier(), Object2IntMaps.emptyMap())
-                      .getOrDefault(event.getChunk().getPos(), chunkVersion);
-            }
-            event.getData().putInt(SerializationConstants.WORLD_GEN_VERSION, chunkVersion);
-        }
-    }*/
-
-    //TODO - 26.1 move this to chunk attachment
-    /*@SubscribeEvent(priority = EventPriority.HIGHEST)
-    public synchronized void onChunkDataLoad(ChunkDataEvent.Load event) {
-        if (event.getLevel() instanceof Level level && !level.isClientSide()) {
-            int version = event.getData().getInt(SerializationConstants.WORLD_GEN_VERSION);
-            //When a chunk is loaded, if it has an older version than the latest one
-            if (version < MekanismConfig.world.userGenVersion.get()) {
-                //Track what version it has so that when we save it, if we haven't gotten a chance to update
-                // the chunk yet, then we are able to properly save that we still will need to update it
-                if (chunkVersions == null) {
-                    chunkVersions = new Object2ObjectArrayMap<>();
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onChunkLoad(ChunkEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            int latestVersion = MekanismConfig.world.userGenVersion.get();
+            ChunkAccess chunk = event.getChunk();
+            if (event.isNewChunk()) {
+                //If the chunk is newly generated, record the current world gen version so we don't try to retrogen it later
+                if (latestVersion > 0) {
+                    chunk.setData(MekanismAttachmentTypes.WORLD_GEN_VERSION, latestVersion);
                 }
-                ChunkPos chunkCoord = event.getChunk().getPos();
-                ResourceKey<Level> dimension = level.dimension();
-                chunkVersions.computeIfAbsent(dimension.identifier(), dim -> new Object2IntOpenHashMap<>())
-                      .put(chunkCoord, version);
-                if (MekanismConfig.world.enableRegeneration.get()) {
-                    //If retrogen is enabled, then we also need to mark the chunk as needing retrogen
-                    addRegenChunk(dimension, chunkCoord);
+            } else if (MekanismConfig.world.enableRegeneration.get()) {
+                Integer existingVersion = chunk.getExistingDataOrNull(MekanismAttachmentTypes.WORLD_GEN_VERSION);
+                int version = existingVersion == null ? 0 : existingVersion;
+                //When a chunk is loaded, if it has an older version than the latest one and retrogen is enabled,
+                // mark the chunk as needing retrogen without updating its stored version until retrogen actually runs
+                if (version < latestVersion) {
+                    addRegenChunk(level.dimension(), chunk.getPos());
                 }
             }
         }
-    }*/
+    }
 
     @SubscribeEvent
     public void onTick(ServerTickEvent.Post event) {
@@ -174,8 +154,6 @@ public class CommonWorldTickHandler {
             //Credit to E. Beef
             if (chunkRegenMap.containsKey(dimensionName)) {
                 Queue<ChunkPos> chunksToGen = chunkRegenMap.get(dimensionName);
-                //Chunk versions may be null if retrogen is forced by command
-                Object2IntMap<ChunkPos> dimensionChunkVersions = chunkVersions == null ? Object2IntMaps.emptyMap() : chunkVersions.getOrDefault(dimensionName, Object2IntMaps.emptyMap());
                 long startTime = System.nanoTime();
                 while (System.nanoTime() - startTime < maximumDeltaTimeNanoSecs && !chunksToGen.isEmpty()) {
                     ChunkPos nextChunk = chunksToGen.poll();
@@ -183,17 +161,14 @@ public class CommonWorldTickHandler {
                         break;
                     }
                     //Ensure the chunk actually exists and is still loaded before trying to retrogen it
-                    if (WorldUtils.isChunkLoaded(world, nextChunk)) {
+                    ChunkAccess chunk = world.getChunk(nextChunk.x(), nextChunk.z(), ChunkStatus.FULL, false);
+                    if (chunk != null) {
                         if (GenHandler.generate(world, nextChunk)) {
                             Mekanism.logger.info("Regenerating ores and salt at chunk {}", nextChunk);
                         }
                         //Regardless of whether we were able to generate anything in the chunk, now that we have
-                        // handled it, update the chunk version. We do this by removing tracking the chunk's
-                        // version so that we can just default it to the latest version when saved and free up the
-                        // memory as early as possible
-                        if (chunkVersions != null) {
-                            dimensionChunkVersions.removeInt(nextChunk);
-                        }
+                        // handled it, update the chunk version so that it is persisted when the chunk saves
+                        chunk.setData(MekanismAttachmentTypes.WORLD_GEN_VERSION, MekanismConfig.world.userGenVersion.get());
                     }
                 }
                 if (chunksToGen.isEmpty()) {

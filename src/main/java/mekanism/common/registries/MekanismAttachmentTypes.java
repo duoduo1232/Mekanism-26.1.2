@@ -35,4 +35,9 @@ public class MekanismAttachmentTypes {
     public static final DeferredHolder<AttachmentType<?>, AttachmentType<MeltdownLevelData>> MELTDOWN_DATA = ATTACHMENT_TYPES.register("meltdown_data", () -> AttachmentType.serializable(MeltdownLevelData::new).build());
 
     public static final DeferredHolder<AttachmentType<?>, AttachmentType<RadiationLevelData>> RADIATION_LEVEL_DATA = ATTACHMENT_TYPES.register("radiation_data", () -> AttachmentType.serializable(RadiationLevelData::new).build());
+
+    public static final DeferredHolder<AttachmentType<?>, AttachmentType<Integer>> WORLD_GEN_VERSION = ATTACHMENT_TYPES.register("world_gen_version", () ->
+          AttachmentType.builder(() -> 0)
+                .serialize(Codec.intRange(0, Integer.MAX_VALUE).fieldOf(SerializationConstants.WORLD_GEN_VERSION), version -> version > 0)
+                .build());
 }
