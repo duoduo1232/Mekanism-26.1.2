@@ -28,8 +28,8 @@ public class MekanismRenderType {
     public static final RenderType NUTRITIONAL_PARTICLE = NUTRITIONAL_PARTICLE_ATLAS.apply(TextureAtlas.LOCATION_ITEMS);
 
     public static final RenderType MEKASUIT = RenderType.create("mekasuit",
-          RenderSetup.builder(RenderPipelines.ENTITY_SOLID)
-                .withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS)
+          RenderSetup.builder(MekanismShaders.MEKASUIT)
+                .withTexture("Sampler0", TextureAtlas.LOCATION_ITEMS)
                 .useLightmap()
                 .useOverlay()
                 .affectsCrumbling()

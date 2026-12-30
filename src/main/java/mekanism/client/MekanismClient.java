@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.UUID;
 import mekanism.client.model.robit.RobitSkinManager;
 import mekanism.client.render.RenderTickHandler;
+import mekanism.client.render.armor.MekaSuitArmor;
 import mekanism.client.render.tileentity.RenderSPS;
 import mekanism.client.sound.SoundHandler;
 import mekanism.common.Mekanism;
@@ -72,6 +73,7 @@ public class MekanismClient {
         Mekanism.activeVibrators.clear();
         ClientRadiation.resetClient();
         RenderSPS.clearBoltRenderers();
+        MekaSuitArmor.clearBoltRenderers();
         TransmitterNetworkRegistry.clearClientNetworks();
         RenderTickHandler.clearQueued();
 

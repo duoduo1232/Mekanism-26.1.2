@@ -6,6 +6,8 @@ import com.google.common.cache.LoadingCache;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Table;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.QuadInstance;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMaps;
@@ -29,10 +31,10 @@ import mekanism.api.gear.IModule;
 import mekanism.api.gear.IModuleContainer;
 import mekanism.api.gear.IModuleHelper;
 import mekanism.api.gear.ModuleData;
-import mekanism.client.model.BaseModelCache.MekanismModelData;
 import mekanism.client.model.BaseModelCache.OBJModelData;
 import mekanism.client.model.MekanismModelCache;
-import mekanism.client.render.lib.QuadTransformation;
+import mekanism.client.render.MekanismRenderType;
+import mekanism.client.render.MekanismRenderer;
 import mekanism.client.render.lib.QuickHash;
 import mekanism.client.render.lib.effect.BoltRenderer;
 import mekanism.common.Mekanism;
@@ -40,24 +42,34 @@ import mekanism.common.content.gear.shared.ModuleColorModulationUnit;
 import mekanism.common.item.gear.ItemMekaSuitArmor;
 import mekanism.common.item.gear.ItemMekaTool;
 import mekanism.common.lib.Color;
+import mekanism.common.lib.effect.BoltEffect;
+import mekanism.common.lib.effect.BoltEffect.BoltRenderInfo;
+import mekanism.common.lib.effect.BoltEffect.SpawnFunction;
 import mekanism.common.registries.MekanismModules;
 import mekanism.common.util.EnumUtils;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
-import net.minecraft.util.RandomSource;
-import net.minecraft.world.entity.ElytraAnimationState;
+import net.minecraft.util.context.ContextKey;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.ModelEvent.BakingCompleted;
+import net.neoforged.neoforge.client.model.quad.BakedNormals;
 import org.jetbrains.annotations.ApiStatus.Internal;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
 public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
@@ -78,7 +90,48 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
 
     private static final Map<UUID, BoltRenderer> boltRenderMap = new Object2ObjectOpenHashMap<>();
 
-    private static final QuadTransformation BASE_TRANSFORM = QuadTransformation.list(QuadTransformation.rotate(0, 0, 180), QuadTransformation.translate(-1, 0.5F, 0));
+    public static final ContextKey<MekaSuitRenderData> RENDER_DATA_KEY = new ContextKey<>(Mekanism.rl("mekasuit_render_data"));
+
+    public static void clearBoltRenderers() {
+        boltRenderMap.clear();
+    }
+
+    public static void extractRenderData(LivingEntity entity, HumanoidRenderState state) {
+        boolean wearingMekaSuit = false;
+        Set<ModuleModelSpec> activeModules = null;
+        for (EquipmentSlot slotType : EnumUtils.ARMOR_SLOTS) {
+            ItemStack stack = entity.getItemBySlot(slotType);
+            if (stack.getItem() instanceof ItemMekaSuitArmor) {
+                wearingMekaSuit = true;
+                IModuleContainer container = IModuleHelper.INSTANCE.getModuleContainer(stack);
+                if (container != null) {
+                    for (Entry<Holder<ModuleData<?>>, ModuleModelSpec> entry : moduleModelSpec.row(slotType).entrySet()) {
+                        if (container.hasEnabled(entry.getKey())) {
+                            ModuleModelSpec spec = entry.getValue();
+                            if (spec.isActive(entity)) {
+                                if (activeModules == null) {
+                                    activeModules = new HashSet<>();
+                                }
+                                activeModules.add(spec);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (wearingMekaSuit) {
+            state.setRenderData(RENDER_DATA_KEY, new MekaSuitRenderData(
+                  entity.getUUID(),
+                  entity.level().getGameTime(),
+                  MekanismRenderer.getPartialTick(),
+                  entity.getDeltaMovement().y,
+                  activeModules == null ? Collections.emptySet() : activeModules
+            ));
+        }
+    }
+
+    public record MekaSuitRenderData(UUID entityId, long gameTime, float partialTick, double deltaMovementY, Set<ModuleModelSpec> activeModules) {
+    }
 
     private final LoadingCache<QuickHash, ArmorQuads> cache = CacheBuilder.newBuilder().build(new CacheLoader<>() {
         @Override
@@ -102,27 +155,29 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         return colorUnit == null ? Color.WHITE : colorUnit.getCustomInstance().color();
     }
 
-    public <STATE extends HumanoidRenderState> void renderArm(HumanoidModel<STATE> baseModel, PoseStack poseStack, SubmitNodeCollector nodeCollector, int lightCoords,
+    public <STATE extends HumanoidRenderState> boolean renderArm(HumanoidModel<STATE> baseModel, PoseStack poseStack, SubmitNodeCollector nodeCollector, int lightCoords,
           STATE state, ItemStack stack, boolean rightHand) {
         ModelPos armPos = rightHand ? ModelPos.RIGHT_ARM : ModelPos.LEFT_ARM;
         ArmorQuads armorQuads = cache.getUnchecked(key(state));
-        boolean hasOpaqueArm = armorQuads.opaqueQuads().containsKey(armPos);
-        boolean hasTransparentArm = armorQuads.transparentQuads().containsKey(armPos);
-        //TODO - 26.1 models
-        /*if (hasOpaqueArm || hasTransparentArm) {
+        List<BakedQuad> opaqueArm = armorQuads.opaqueQuads().get(armPos);
+        List<BakedQuad> transparentArm = armorQuads.transparentQuads().get(armPos);
+        boolean hasOpaqueArm = opaqueArm != null && !opaqueArm.isEmpty();
+        boolean hasTransparentArm = transparentArm != null && !transparentArm.isEmpty();
+        if (hasOpaqueArm || hasTransparentArm) {
+            boolean hasFoil = stack.hasFoil();
             poseStack.pushPose();
             armPos.translate(baseModel, poseStack, state);
-            PoseStack.Pose last = poseStack.last();
             if (hasOpaqueArm) {
-                VertexConsumer builder = ItemRenderer.getFoilBuffer(nodeCollector, MekanismRenderType.MEKASUIT, false, stack.hasFoil());
-                putQuads(armorQuads.opaqueQuads().get(armPos), builder, last, lightCoords, getColor(stack));
+                int packedColor = getColor(stack).argb();
+                submitQuads(nodeCollector, poseStack, MekanismRenderType.MEKASUIT, opaqueArm, lightCoords, packedColor, hasFoil);
             }
             if (hasTransparentArm) {
-                VertexConsumer builder = ItemRenderer.getFoilBuffer(nodeCollector, RenderType.entityTranslucent(TextureAtlas.LOCATION_BLOCKS), false, stack.hasFoil());
-                putQuads(armorQuads.transparentQuads().get(armPos), builder, last, lightCoords, Color.WHITE);
+                submitQuads(nodeCollector, poseStack, RenderTypes.entityTranslucent(TextureAtlas.LOCATION_ITEMS), transparentArm, lightCoords, Color.WHITE.argb(), hasFoil);
             }
             poseStack.popPose();
-        }*/
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -146,22 +201,23 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         render(baseModel, nodeCollector, poseStack, lightCoords, color, hasEffect, state, armorQuads.opaqueQuads(), false);
 
         if (type == EquipmentSlot.CHEST) {
-            //TODO - 26.1 models
-            /*BoltRenderer boltRenderer = boltRenderMap.computeIfAbsent(entity.getUUID(), id -> new BoltRenderer());
-            if (IModuleHelper.INSTANCE.isEnabled(state.chestEquipment, MekanismModules.GRAVITATIONAL_MODULATING_UNIT)) {
-                BoltEffect leftBolt = new BoltEffect(BoltRenderInfo.ELECTRICITY, new Vec3(-0.01, 0.35, 0.37), new Vec3(-0.01, 0.15, 0.37), 10)
-                      .size(0.012F).lifespan(6).spawn(SpawnFunction.noise(3, 1));
-                BoltEffect rightBolt = new BoltEffect(BoltRenderInfo.ELECTRICITY, new Vec3(0.025, 0.35, 0.37), new Vec3(0.025, 0.15, 0.37), 10)
-                      .size(0.012F).lifespan(6).spawn(SpawnFunction.noise(3, 1));
-                boltRenderer.update(0, leftBolt, state.partialTick);
-                boltRenderer.update(1, rightBolt, state.partialTick);
-            }*/
-            //Adjust the poseStack so that we render the lightning in the correct spot if the player is crouching
-            poseStack.pushPose();
-            ModelPos.BODY.translate(baseModel, poseStack, state);
-            //TODO - 26.1 models
-            //boltRenderer.render(gameTime, state.partialTick, poseStack, renderer);
-            poseStack.popPose();
+            MekaSuitRenderData renderData = state.getRenderData(RENDER_DATA_KEY);
+            if (renderData != null) {
+                BoltRenderer boltRenderer = boltRenderMap.computeIfAbsent(renderData.entityId(), id -> new BoltRenderer());
+                if (IModuleHelper.INSTANCE.isEnabled(state.chestEquipment, MekanismModules.GRAVITATIONAL_MODULATING_UNIT)) {
+                    BoltEffect leftBolt = new BoltEffect(BoltRenderInfo.ELECTRICITY, new Vec3(-0.01, 0.35, 0.37), new Vec3(-0.01, 0.15, 0.37), 10)
+                          .size(0.012F).lifespan(6).spawn(SpawnFunction.noise(3, 1));
+                    BoltEffect rightBolt = new BoltEffect(BoltRenderInfo.ELECTRICITY, new Vec3(0.025, 0.35, 0.37), new Vec3(0.025, 0.15, 0.37), 10)
+                          .size(0.012F).lifespan(6).spawn(SpawnFunction.noise(3, 1));
+                    boltRenderer.update(0, leftBolt, renderData.gameTime(), renderData.partialTick());
+                    boltRenderer.update(1, rightBolt, renderData.gameTime(), renderData.partialTick());
+                }
+                //Adjust the poseStack so that we render the lightning in the correct spot if the player is crouching
+                poseStack.pushPose();
+                ModelPos.BODY.translate(baseModel, poseStack, state);
+                boltRenderer.render(renderData.gameTime(), renderData.partialTick(), poseStack, nodeCollector);
+                poseStack.popPose();
+            }
         }
 
         //Pass white as the color because we don't want to tint transparent quads
@@ -170,41 +226,50 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
 
     private <STATE extends HumanoidRenderState> void render(HumanoidModel<STATE> baseModel, SubmitNodeCollector nodeCollector, PoseStack poseStack, int lightCoords,
           Color color, boolean hasEffect, STATE state, Map<ModelPos, List<BakedQuad>> quadMap, boolean transparent) {
-        //TODO - 26.1 models
-        /*if (!quadMap.isEmpty()) {
-            RenderType renderType = transparent ? RenderType.entityTranslucent(TextureAtlas.LOCATION_BLOCKS) : MekanismRenderType.MEKASUIT;
-            VertexConsumer builder = ItemRenderer.getFoilBuffer(nodeCollector, renderType, false, hasEffect);
+        if (!quadMap.isEmpty()) {
+            RenderType renderType = transparent ? RenderTypes.entityTranslucent(TextureAtlas.LOCATION_ITEMS) : MekanismRenderType.MEKASUIT;
+            int packedColor = color.argb();
             for (Map.Entry<ModelPos, List<BakedQuad>> entry : quadMap.entrySet()) {
                 poseStack.pushPose();
                 entry.getKey().translate(baseModel, poseStack, state);
-                putQuads(entry.getValue(), builder, poseStack.last(), lightCoords, color);
+                submitQuads(nodeCollector, poseStack, renderType, entry.getValue(), lightCoords, packedColor, hasEffect);
                 poseStack.popPose();
             }
-        }*/
+        }
     }
 
-    /*private void putQuads(List<BakedQuad> quads, VertexConsumer builder, PoseStack.Pose pose, int lightCoords, Color color) {
-        for (BakedQuad quad : quads) {
-            builder.putBulkData(pose, quad, color.rf(), color.gf(), color.bf(), color.af(), lightCoords, OverlayTexture.NO_OVERLAY);
+    private static void submitQuads(SubmitNodeCollector nodeCollector, PoseStack poseStack, RenderType renderType, List<BakedQuad> quads, int lightCoords,
+          int color, boolean hasEffect) {
+        nodeCollector.submitCustomGeometry(poseStack, renderType, (pose, consumer) -> putQuads(quads, consumer, pose, lightCoords, color));
+        if (hasEffect) {
+            nodeCollector.submitCustomGeometry(poseStack, RenderTypes.armorEntityGlint(), (pose, consumer) -> putQuads(quads, consumer, pose, lightCoords, color));
         }
-    }*/
+    }
 
-    private static List<BakedQuad> getQuads(MekanismModelData data, Set<String> parts, Set<String> ledParts, @Nullable QuadTransformation transform) {
-        RandomSource random = Minecraft.getInstance().level.getRandom();
+    private static void putQuads(List<BakedQuad> quads, VertexConsumer builder, PoseStack.Pose pose, int lightCoords, int color) {
+        QuadInstance instance = new QuadInstance();
+        instance.setColor(color);
+        instance.setLightCoords(lightCoords);
+        instance.setOverlayCoords(OverlayTexture.NO_OVERLAY);
+        for (BakedQuad quad : quads) {
+            builder.putBakedQuad(pose, quad, instance);
+        }
+    }
+
+    private static List<BakedQuad> getQuads(OBJModelData data, Set<String> parts, Set<String> ledParts, ModelPos pos) {
         List<BakedQuad> quads = new ArrayList<>();
         //Note: We need to use a new list to not accidentally pollute the cached bake quads with the LED quads that we match them with
-        // this also means that we can avoid even baking the data against empty part lists entirely
-        //TODO - 26.1 models
-        /*if (!parts.isEmpty()) {
-            quads.addAll(data.bake(new MekaSuitModelConfiguration(parts)).getQuads(null, null, random, ModelData.EMPTY, null));
+        // this also means that we can avoid even querying the data against empty part lists entirely
+        if (!parts.isEmpty()) {
+            for (BakedQuad quad : data.getQuads(parts)) {
+                quads.add(pos.transformQuad(quad, false));
+            }
         }
         if (!ledParts.isEmpty()) {
-            List<BakedQuad> ledQuads = data.bake(new MekaSuitModelConfiguration(ledParts)).getQuads(null, null, random, ModelData.EMPTY, null);
-            quads.addAll(QuadUtils.transformBakedQuads(ledQuads, QuadTransformation.fullbright));
+            for (BakedQuad quad : data.getQuads(ledParts)) {
+                quads.add(pos.transformQuad(quad, true));
+            }
         }
-        if (transform != null) {
-            quads = QuadUtils.transformBakedQuads(quads, transform);
-        }*/
         return quads;
     }
 
@@ -214,14 +279,14 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
     }
 
     public enum ModelPos {
-        HEAD(BASE_TRANSFORM, s -> s.contains("head")),
-        BODY(BASE_TRANSFORM, s -> s.contains("body")),
-        LEFT_ARM(BASE_TRANSFORM.and(QuadTransformation.translate(-0.3125F, -0.125F, 0)), s -> s.contains("left_arm")),
-        RIGHT_ARM(BASE_TRANSFORM.and(QuadTransformation.translate(0.3125F, -0.125F, 0)), s -> s.contains("right_arm")),
-        LEFT_LEG(BASE_TRANSFORM.and(QuadTransformation.translate(-0.125F, -0.75F, 0)), s -> s.contains("left_leg")),
-        RIGHT_LEG(BASE_TRANSFORM.and(QuadTransformation.translate(0.125F, -0.75F, 0)), s -> s.contains("right_leg")),
-        LEFT_WING(BASE_TRANSFORM, s -> s.contains("left_wing")),
-        RIGHT_WING(BASE_TRANSFORM, s -> s.contains("right_wing"));
+        HEAD(0, 0, 0, s -> s.contains("head")),
+        BODY(0, 0, 0, s -> s.contains("body")),
+        LEFT_ARM(-0.3125F, -0.125F, 0, s -> s.contains("left_arm")),
+        RIGHT_ARM(0.3125F, -0.125F, 0, s -> s.contains("right_arm")),
+        LEFT_LEG(-0.125F, -0.75F, 0, s -> s.contains("left_leg")),
+        RIGHT_LEG(0.125F, -0.75F, 0, s -> s.contains("right_leg")),
+        LEFT_WING(0, 0, 0, s -> s.contains("left_wing")),
+        RIGHT_WING(0, 0, 0, s -> s.contains("right_wing"));
 
         private static final float EXPANDED_WING_X = 1;
         private static final float EXPANDED_WING_Y = -2.5F;
@@ -230,16 +295,68 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         private static final float EXPANDED_WING_Z_ROT = 25;
         public static final ModelPos[] VALUES = values();
 
-        private final QuadTransformation transform;
+        private final float offsetX;
+        private final float offsetY;
+        private final float offsetZ;
         private final Predicate<String> modelSpec;
 
-        ModelPos(QuadTransformation transform, Predicate<String> modelSpec) {
-            this.transform = transform;
+        ModelPos(float offsetX, float offsetY, float offsetZ, Predicate<String> modelSpec) {
+            this.offsetX = offsetX;
+            this.offsetY = offsetY;
+            this.offsetZ = offsetZ;
             this.modelSpec = modelSpec;
         }
 
-        public QuadTransformation getTransform() {
-            return transform;
+        public BakedQuad transformQuad(BakedQuad quad, boolean fullbright) {
+            //Equivalent to QuadTransformation.rotate(0, 0, 180) around (0.5, 0.5, 0.5) followed by translate(-1 + offsetX, 0.5 + offsetY, offsetZ)
+            Vector3fc p0 = transformPos(quad.position0());
+            Vector3fc p1 = transformPos(quad.position1());
+            Vector3fc p2 = transformPos(quad.position2());
+            Vector3fc p3 = transformPos(quad.position3());
+            Direction dir = rotateZ180(quad.direction());
+            BakedNormals normals = rotateNormalsZ180(quad.bakedNormals());
+            BakedQuad.MaterialInfo mat = quad.materialInfo();
+            if (fullbright && mat.lightEmission() < 15) {
+                mat = new BakedQuad.MaterialInfo(mat.sprite(), mat.layer(), mat.itemRenderType(), mat.tintIndex(), mat.shade(), 15, mat.ambientOcclusion());
+            }
+            return new BakedQuad(p0, p1, p2, p3, quad.packedUV0(), quad.packedUV1(), quad.packedUV2(), quad.packedUV3(), dir, mat, normals, quad.bakedColors());
+        }
+
+        private Vector3f transformPos(Vector3fc pos) {
+            //rotate(0, 0, 180) around (0.5, 0.5, 0.5) -> (1 - x, 1 - y, z), then translate(-1 + offsetX, 0.5 + offsetY, offsetZ)
+            return new Vector3f(-pos.x() + offsetX, 1.5F - pos.y() + offsetY, pos.z() + offsetZ);
+        }
+
+        private static Direction rotateZ180(Direction dir) {
+            return switch (dir) {
+                case UP -> Direction.DOWN;
+                case DOWN -> Direction.UP;
+                case EAST -> Direction.WEST;
+                case WEST -> Direction.EAST;
+                default -> dir;
+            };
+        }
+
+        private static BakedNormals rotateNormalsZ180(BakedNormals normals) {
+            if (normals == BakedNormals.UNSPECIFIED) {
+                return BakedNormals.UNSPECIFIED;
+            }
+            if (normals instanceof BakedNormals.PerQuad(int normal)) {
+                return BakedNormals.of(rotateNormalZ180(normal));
+            }
+            return BakedNormals.of(
+                  rotateNormalZ180(normals.normal(0)),
+                  rotateNormalZ180(normals.normal(1)),
+                  rotateNormalZ180(normals.normal(2)),
+                  rotateNormalZ180(normals.normal(3))
+            );
+        }
+
+        private static int rotateNormalZ180(int packed) {
+            if (BakedNormals.isUnspecified(packed)) {
+                return packed;
+            }
+            return BakedNormals.pack(-BakedNormals.unpackX(packed), -BakedNormals.unpackY(packed), BakedNormals.unpackZ(packed));
         }
 
         public boolean contains(String s) {
@@ -281,16 +398,18 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
             //If the entity is not dive-bombing the ground (at which point the wings will be folded)
             if (state.isFallFlying && state.xRot < 45) {
                 float scale = 0;
+                MekaSuitRenderData renderData = state.getRenderData(RENDER_DATA_KEY);
+                double deltaY = renderData != null ? renderData.deltaMovementY() : 0.0;
                 // then we check if the entity is not pointing steeply into the sky
                 // if it isn't or if the entity has a lot of movement
-                if (state.xRot > -45 /* TODO - 26.1 || entity.getDeltaMovement().y > 1*/) {
+                if (state.xRot > -45 || deltaY > 1) {
                     // then we fully expand the wings
                     scale = 1;
-                } /* TODO - 26.1 else if (entity.getDeltaMovement().y > 0) {
+                } else if (deltaY > 0) {
                     // otherwise, if the entity is pointing steeply into the sky, and we have a small amount
                     // of movement (y movement between zero and one) then we partially expand the wings
-                    scale = (float) entity.getDeltaMovement().y;
-                }*/
+                    scale = (float) deltaY;
+                }
                 // if we don't have any upwards momentum, and we are pointing steeply into the sky then we just fold the wings
                 x = EXPANDED_WING_X * scale;
                 y = EXPANDED_WING_Y * scale;
@@ -298,11 +417,8 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
                 yRot = EXPANDED_WING_Y_ROT * scale;
                 zRot = EXPANDED_WING_Z_ROT * scale;
             }
-            //TODO - 26.1: I think we should actually be updating the rotations in entity.elytraAnimationState rather than in the state?
-            if (state instanceof AvatarRenderState playerState) {
+            if (state instanceof AvatarRenderState) {
                 //If the entity is a player, then transition the wings gradually to their target position
-                ElytraAnimationState elytraAnimationState;
-                //TODO - 26.1: What is the difference between playerState.flyingYRot and state.elytraRotY?
                 state.elytraRotX = 0;
                 yRot = state.elytraRotY = state.elytraRotY + (yRot - state.elytraRotY) * 0.01F;
                 //Base off of target values
@@ -330,27 +446,26 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
     }
 
     private static void processMekaTool(OBJModelData mekaToolModel, Set<String> ignored) {
-        //TODO - 26.1 models
-        /*for (String name : mekaToolModel.getModel().getRootComponentNames()) {
+        for (String name : mekaToolModel.getRootComponentNames()) {
             if (name.contains(OVERRIDDEN_TAG)) {
                 //Note: We just ignore the pieces here as the override will be rendered as part of the item's model
                 ignored.add(processOverrideName(name, "mekatool"));
             }
-        }*/
+        }
     }
 
-    private record OverrideData(MekanismModelData modelData, String name) {
+    private record OverrideData(OBJModelData modelData, String name) {
     }
 
     private ArmorQuads createQuads(Object2BooleanMap<ModuleModelSpec> modules, Set<EquipmentSlot> wornParts, boolean hasMekaToolLeft, boolean hasMekaToolRight) {
-        Map<MekanismModelData, Map<ModelPos, Set<String>>> specialQuadsToRender = new Object2ObjectOpenHashMap<>();
-        Map<MekanismModelData, Map<ModelPos, Set<String>>> specialLEDQuadsToRender = new Object2ObjectOpenHashMap<>();
+        Map<OBJModelData, Map<ModelPos, Set<String>>> specialQuadsToRender = new Object2ObjectOpenHashMap<>();
+        Map<OBJModelData, Map<ModelPos, Set<String>>> specialLEDQuadsToRender = new Object2ObjectOpenHashMap<>();
         // map of normal model part name to overwritten model part name (i.e. helmet_head_center1 -> override_solar_helmet_helmet_head_center1)
         Map<String, OverrideData> overrides = new Object2ObjectOpenHashMap<>();
         Set<String> ignored = new HashSet<>();
 
         if (!modules.isEmpty()) {
-            Map<MekanismModelData, Set<String>> allMatchedParts = new Object2ObjectOpenHashMap<>();
+            Map<OBJModelData, Set<String>> allMatchedParts = new Object2ObjectOpenHashMap<>();
             for (ModuleOBJModelData modelData : MekanismModelCache.INSTANCE.MEKASUIT_MODULES) {
                 Set<String> matchedParts = allMatchedParts.computeIfAbsent(modelData, d -> new HashSet<>());
                 for (ObjectIterator<Object2BooleanMap.Entry<ModuleModelSpec>> iterator = Object2BooleanMaps.fastIterator(modules); iterator.hasNext(); ) {
@@ -369,10 +484,10 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
                     }
                 }
             }
-            for (Map.Entry<MekanismModelData, Set<String>> entry : allMatchedParts.entrySet()) {
+            for (Map.Entry<OBJModelData, Set<String>> entry : allMatchedParts.entrySet()) {
                 Set<String> matchedParts = entry.getValue();
                 if (!matchedParts.isEmpty()) {
-                    MekanismModelData modelData = entry.getKey();
+                    OBJModelData modelData = entry.getKey();
                     Map<ModelPos, Set<String>> quadsToRender = specialQuadsToRender.computeIfAbsent(modelData, d -> new EnumMap<>(ModelPos.class));
                     Map<ModelPos, Set<String>> ledQuadsToRender = specialLEDQuadsToRender.computeIfAbsent(modelData, d -> new EnumMap<>(ModelPos.class));
                     //For all the parts we matched, go through and try adding them, while respecting any overrides we might have
@@ -403,8 +518,7 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
 
         Map<ModelPos, Set<String>> armorQuadsToRender = new EnumMap<>(ModelPos.class);
         Map<ModelPos, Set<String>> armorLEDQuadsToRender = new EnumMap<>(ModelPos.class);
-        //TODO - 26.1 models
-        /*for (String name : MekanismModelCache.INSTANCE.MEKASUIT.getModel().getRootComponentNames()) {
+        for (String name : MekanismModelCache.INSTANCE.MEKASUIT.getRootComponentNames()) {
             if (!checkEquipment(type, name)) {
                 // skip if it's the wrong equipment type
                 continue;
@@ -423,12 +537,12 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
             } else if (!ignored.contains(name)) {
                 addQuadsToRender(pos, name, overrides, armorQuadsToRender, armorLEDQuadsToRender, specialQuadsToRender, specialLEDQuadsToRender);
             }
-        }*/
+        }
 
         Map<ModelPos, List<BakedQuad>> opaqueMap = new EnumMap<>(ModelPos.class);
         Map<ModelPos, List<BakedQuad>> transparentMap = new EnumMap<>(ModelPos.class);
         for (ModelPos pos : ModelPos.VALUES) {
-            for (MekanismModelData modelData : MekanismModelCache.INSTANCE.MEKASUIT_MODULES) {
+            for (OBJModelData modelData : MekanismModelCache.INSTANCE.MEKASUIT_MODULES) {
                 parseTransparency(modelData, pos, opaqueMap, transparentMap, specialQuadsToRender.getOrDefault(modelData, Collections.emptyMap()),
                       specialLEDQuadsToRender.getOrDefault(modelData, Collections.emptyMap()));
             }
@@ -438,15 +552,15 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
     }
 
     private static void addQuadsToRender(ModelPos pos, String name, Map<String, OverrideData> overrides, Map<ModelPos, Set<String>> quadsToRender,
-          Map<ModelPos, Set<String>> ledQuadsToRender, Map<MekanismModelData, Map<ModelPos, Set<String>>> specialQuadsToRender,
-          Map<MekanismModelData, Map<ModelPos, Set<String>>> specialLEDQuadsToRender) {
+          Map<ModelPos, Set<String>> ledQuadsToRender, Map<OBJModelData, Map<ModelPos, Set<String>>> specialQuadsToRender,
+          Map<OBJModelData, Map<ModelPos, Set<String>>> specialLEDQuadsToRender) {
         OverrideData override = overrides.get(name);
         if (override != null) {
             //Update the name and the target quads if there is an override
             name = override.name();
             // Note: In theory the special quads should have our model data corresponding
             // to a map already, but on the off chance they don't compute and add it
-            MekanismModelData overrideData = override.modelData();
+            OBJModelData overrideData = override.modelData();
             quadsToRender = specialQuadsToRender.computeIfAbsent(overrideData, d -> new EnumMap<>(ModelPos.class));
             ledQuadsToRender = specialLEDQuadsToRender.computeIfAbsent(overrideData, d -> new EnumMap<>(ModelPos.class));
         }
@@ -457,7 +571,7 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         }
     }
 
-    private static void parseTransparency(MekanismModelData modelData, ModelPos pos, Map<ModelPos, List<BakedQuad>> opaqueMap, Map<ModelPos, List<BakedQuad>> transparentMap,
+    private static void parseTransparency(OBJModelData modelData, ModelPos pos, Map<ModelPos, List<BakedQuad>> opaqueMap, Map<ModelPos, List<BakedQuad>> transparentMap,
           Map<ModelPos, Set<String>> regularQuads, Map<ModelPos, Set<String>> ledQuads) {
         Set<String> opaqueRegularQuads = new HashSet<>(), opaqueLEDQuads = new HashSet<>();
         Set<String> transparentRegularQuads = new HashSet<>(), transparentLEDQuads = new HashSet<>();
@@ -467,9 +581,9 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         addParsedQuads(modelData, pos, transparentMap, transparentRegularQuads, transparentLEDQuads);
     }
 
-    private static void addParsedQuads(MekanismModelData modelData, ModelPos pos, Map<ModelPos, List<BakedQuad>> map, Set<String> quads, Set<String> ledQuads) {
+    private static void addParsedQuads(OBJModelData modelData, ModelPos pos, Map<ModelPos, List<BakedQuad>> map, Set<String> quads, Set<String> ledQuads) {
         //Only add a new entry to our map if we will have any quads. Our getQuads method will return empty if there are no quads
-        List<BakedQuad> bakedQuads = getQuads(modelData, quads, ledQuads, pos.getTransform());
+        List<BakedQuad> bakedQuads = getQuads(modelData, quads, ledQuads, pos);
         if (!bakedQuads.isEmpty()) {
             map.computeIfAbsent(pos, p -> new ArrayList<>()).addAll(bakedQuads);
         }
@@ -549,6 +663,7 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
     public QuickHash key(HumanoidRenderState state) {
         Object2BooleanMap<ModuleModelSpec> modules = new Object2BooleanOpenHashMap<>();
         Set<EquipmentSlot> wornParts = EnumSet.noneOf(EquipmentSlot.class);
+        MekaSuitRenderData renderData = state.getRenderData(RENDER_DATA_KEY);
         for (EquipmentSlot slotType : EnumUtils.ARMOR_SLOTS) {
             ItemStack stack = getItemBySlot(state, slotType);
             if (stack.getItem() instanceof ItemMekaSuitArmor) {
@@ -558,8 +673,7 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
                     for (Entry<Holder<ModuleData<?>>, ModuleModelSpec> entry : moduleModelSpec.row(slotType).entrySet()) {
                         if (container.hasEnabled(entry.getKey())) {
                             ModuleModelSpec spec = entry.getValue();
-                            //TODO - 26.1 models - only have state here
-                            modules.put(spec, /*spec.isActive(state)*/true);
+                            modules.put(spec, renderData != null && renderData.activeModules().contains(spec));
                         }
                     }
                 }
@@ -591,9 +705,9 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
         @Override
         protected void reload(BakingCompleted evt) {
             super.reload(evt);
+            specParts.clear();
             Collection<ModuleModelSpec> modules = moduleModelSpec.values();
-            //TODO - 26.1 models
-            /*for (String name : getModel().getRootComponentNames()) {
+            for (String name : getRootComponentNames()) {
                 //Find the "best" spec by checking all the specs and finding out which one is listed first
                 // this way if we are overriding another module, then we just put the module that is overriding
                 // the other one first in the name so that it gets the spec matched to it
@@ -614,7 +728,7 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
                         specData.active().add(name);
                     }
                 }
-            }*/
+            }
             //Update entries to reclaim some memory for empty sets
             for (Map.Entry<ModuleModelSpec, SpecData> entry : specParts.entrySet()) {
                 SpecData specData = entry.getValue();
@@ -626,66 +740,4 @@ public class MekaSuitArmor implements ICustomArmor, ISpecialGear {
             }
         }
     }
-
-    /*private record MekaSuitModelConfiguration(Set<String> parts) implements IGeometryBakingContext {
-
-        private static final Material NO_MATERIAL = new Material(TextureAtlas.LOCATION_BLOCKS, MissingTextureAtlasSprite.getLocation());
-
-        private MekaSuitModelConfiguration {
-            parts = parts.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(parts);
-        }
-
-        @Override
-        public String getModelName() {
-            return "mekanism:mekasuit";
-        }
-
-        @Override
-        public boolean hasMaterial(String name) {
-            return false;
-        }
-
-        @Override
-        public Material getMaterial(String name) {
-            return NO_MATERIAL;
-        }
-
-        @Override
-        public boolean isGui3d() {
-            return false;
-        }
-
-        @Override
-        public boolean useBlockLight() {
-            return false;
-        }
-
-        @Override
-        public boolean useAmbientOcclusion() {
-            return true;
-        }
-
-        @Override
-        @Deprecated
-        public ItemTransforms getTransforms() {
-            return ItemTransforms.NO_TRANSFORMS;
-        }
-
-        @Override
-        public Transformation getRootTransform() {
-            return Transformation.identity();
-        }
-
-        @Nullable
-        @Override
-        public Identifier getRenderTypeHint() {
-            return null;
-        }
-
-        @Override
-        public boolean isComponentVisible(String component, boolean fallback) {
-            //Ignore fallback as we always have a true or false answer
-            return parts.contains(component);
-        }
-    }*/
 }

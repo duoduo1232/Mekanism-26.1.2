@@ -16,6 +16,13 @@ import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
 @EventBusSubscriber(modid = Mekanism.MODID, value = Dist.CLIENT)
 public class MekanismShaders {
 
+    public static final RenderPipeline MEKASUIT = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+          .withLocation(Mekanism.rl("pipeline/mekasuit"))
+          .withVertexShader(Mekanism.rl("core/rendertype_mekasuit"))
+          .withFragmentShader(Mekanism.rl("core/rendertype_mekasuit"))
+          .withSampler("Sampler1")
+          .build();
+
     //Merge of position_tex_color and rendertype_lightning
     public static final RenderPipeline SPS = RenderPipeline.builder(RenderPipelines.MATRICES_FOG_SNIPPET)
           .withLocation(Mekanism.rl("pipeline/sps"))
@@ -40,6 +47,7 @@ public class MekanismShaders {
 
     @SubscribeEvent
     public static void registerRenderPipelines(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(MEKASUIT);
         event.registerPipeline(SPS);
         event.registerPipeline(FLAME);
     }
