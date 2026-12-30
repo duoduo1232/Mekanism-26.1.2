@@ -16,6 +16,7 @@ import mekanism.common.lib.effect.BoltEffect.FadeFunction.RenderBounds;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -41,18 +42,35 @@ public class BoltRenderer {
         }
     }
 
+    public void render(long gameTime, float partialTicks, PoseStack matrixStack, SubmitNodeCollector nodeCollector) {
+        render(gameTime, partialTicks, matrixStack, nodeCollector, null);
+    }
+
+    public void render(long gameTime, float partialTicks, PoseStack matrixStack, SubmitNodeCollector nodeCollector, @Nullable Vec3 cameraPos) {
+        Timestamp timestamp = new Timestamp(gameTime, partialTicks);
+        if (tickOwners(timestamp)) {
+            nodeCollector.submitCustomGeometry(matrixStack, MekanismRenderType.MEK_LIGHTNING, (pose, buffer) -> renderBolts(pose.pose(), buffer, timestamp, cameraPos));
+        }
+    }
+
     public void render(long gameTime, float partialTicks, PoseStack matrixStack, MultiBufferSource bufferIn) {
         render(gameTime, partialTicks, matrixStack, bufferIn, null);
     }
 
     public void render(long gameTime, float partialTicks, PoseStack matrixStack, MultiBufferSource bufferIn, @Nullable Vec3 cameraPos) {
-        VertexConsumer buffer = bufferIn.getBuffer(MekanismRenderType.MEK_LIGHTNING);
-        Matrix4f matrix = matrixStack.last().pose();
         Timestamp timestamp = new Timestamp(gameTime, partialTicks);
+        if (tickOwners(timestamp)) {
+            VertexConsumer buffer = bufferIn.getBuffer(MekanismRenderType.MEK_LIGHTNING);
+            renderBolts(matrixStack.last().pose(), buffer, timestamp, cameraPos);
+        }
+    }
+
+    private boolean tickOwners(Timestamp timestamp) {
         boolean refresh = timestamp.isPassed(refreshTimestamp, 1 / REFRESH_TIME);
         if (refresh) {
             refreshTimestamp = timestamp;
         }
+        boolean hasBolts = false;
         synchronized (boltOwners) {
             for (Iterator<Map.Entry<Object, BoltOwnerData>> iter = boltOwners.entrySet().iterator(); iter.hasNext(); ) {
                 Map.Entry<Object, BoltOwnerData> entry = iter.next();
@@ -64,12 +82,21 @@ public class BoltRenderer {
                 if (data.bolts.isEmpty() && data.lastBolt != null && data.lastBolt.getSpawnFunction().isConsecutive()) {
                     data.addBolt(new BoltInstance(data.lastBolt, timestamp), timestamp, random);
                 }
+                if (!data.bolts.isEmpty()) {
+                    hasBolts = true;
+                } else if (timestamp.isPassed(data.lastUpdateTimestamp, MAX_OWNER_TRACK_TIME)) {
+                    iter.remove();
+                }
+            }
+        }
+        return hasBolts;
+    }
+
+    private void renderBolts(Matrix4f matrix, VertexConsumer buffer, Timestamp timestamp, @Nullable Vec3 cameraPos) {
+        synchronized (boltOwners) {
+            for (BoltOwnerData data : boltOwners.values()) {
                 for (BoltInstance bolt : data.bolts) {
                     bolt.render(matrix, buffer, timestamp, cameraPos);
-                }
-
-                if (data.bolts.isEmpty() && timestamp.isPassed(data.lastUpdateTimestamp, MAX_OWNER_TRACK_TIME)) {
-                    iter.remove();
                 }
             }
         }

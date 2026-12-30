@@ -1,16 +1,34 @@
 package mekanism.client.model;
 
+import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
+import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
+import net.minecraft.client.renderer.block.dispatch.BlockModelRotation;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.resources.model.ModelBaker;
 import net.minecraft.client.resources.model.ModelDebugName;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.MaterialBaker;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.context.ContextKeySet;
+import net.minecraft.util.context.ContextMap;
 import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.client.model.NeoForgeModelProperties;
+import net.neoforged.neoforge.client.model.obj.ObjGeometry;
+import net.neoforged.neoforge.client.model.obj.ObjLoader;
 import net.neoforged.neoforge.client.model.standalone.SimpleUnbakedStandaloneModel;
 import net.neoforged.neoforge.client.model.standalone.StandaloneModelKey;
+import net.neoforged.neoforge.client.model.standalone.UnbakedStandaloneModel;
+import org.jspecify.annotations.Nullable;
 
 public class BaseModelCache {
 
@@ -62,15 +80,10 @@ public class BaseModelCache {
 
     public static class MekanismModelData implements ModelDebugName {
 
-        //protected IUnbakedGeometry<?> model;
-
         protected final Identifier rl;
-        //protected final StandaloneModelKey<T> mrl;
-        //private final Map<IGeometryBakingContext, BakedModel> bakedMap = new Object2ObjectOpenHashMap<>();
 
         protected MekanismModelData(Identifier rl) {
             this.rl = rl;
-            //this.mrl = new StandaloneModelKey<>(this);//ModelResourceLocation.standalone(rl);
         }
 
         @Override
@@ -79,49 +92,147 @@ public class BaseModelCache {
         }
 
         protected void reload(ModelEvent.BakingCompleted evt) {
-            //bakedMap.clear();
         }
 
         protected void setup(ModelEvent.RegisterStandalone event) {
         }
-
-        /*public BakedModel bake(IGeometryBakingContext config) {
-            BakedModel bakedModel = bakedMap.get(config);
-            if (bakedModel == null) {
-                ModelBaker baker = Minecraft.getInstance().getModelManager().getModelBakery().new ModelBakerImpl(
-                      (modelLoc, material) -> material.sprite(),
-                      mrl
-                );
-                bakedModel = model.bake(config, baker, Material::sprite, BlockModelRotation.X0_Y0, ItemOverrides.EMPTY);
-                bakedMap.put(config, bakedModel);
-            }
-            return bakedModel;
-        }
-
-        public IUnbakedGeometry<?> getModel() {
-            return model;
-        }*/
     }
 
     public static class OBJModelData extends MekanismModelData {
 
+        private final StandaloneModelKey<BakedOBJModel> key;
+        private BakedOBJModel bakedModel = BakedOBJModel.EMPTY;
+
         protected OBJModelData(Identifier rl) {
             super(rl);
+            this.key = new StandaloneModelKey<>(this);
+        }
+
+        @Override
+        protected void setup(ModelEvent.RegisterStandalone event) {
+            event.register(key, new UnbakedStandaloneModel<>() {
+                @Override
+                public void resolveDependencies(Resolver resolver) {
+                }
+
+                @Override
+                public BakedOBJModel bake(ModelBaker baker, ModelDebugName name) {
+                    ObjGeometry geometry = ObjLoader.INSTANCE.loadGeometry(new ObjGeometry.Settings(rl, true, useDiffuseLighting(), true, true, null));
+                    Set<String> rootNames = geometry.getRootComponentNames();
+                    if (rootNames.isEmpty()) {
+                        return BakedOBJModel.EMPTY;
+                    }
+                    ModelBaker objBaker = wrapBaker(baker);
+                    Map<String, List<BakedQuad>> partQuads = new Object2ObjectOpenHashMap<>(rootNames.size());
+                    Object2BooleanMap<String> visibility = new Object2BooleanOpenHashMap<>(rootNames.size());
+                    for (String rootName : rootNames) {
+                        visibility.put(rootName, false);
+                    }
+                    for (String rootName : rootNames) {
+                        visibility.put(rootName, true);
+                        ContextMap properties = new ContextMap.Builder()
+                              .withParameter(NeoForgeModelProperties.PART_VISIBILITY, visibility)
+                              .create(ContextKeySet.EMPTY);
+                        List<BakedQuad> quads = geometry.bake(TextureSlots.EMPTY, objBaker, BlockModelRotation.IDENTITY, name, properties).getAll();
+                        partQuads.put(rootName, quads.isEmpty() ? Collections.emptyList() : List.copyOf(quads));
+                        visibility.put(rootName, false);
+                    }
+                    return new BakedOBJModel(Set.copyOf(rootNames), Collections.unmodifiableMap(partQuads));
+                }
+            });
         }
 
         @Override
         protected void reload(ModelEvent.BakingCompleted evt) {
             super.reload(evt);
-            //model = ObjLoader.INSTANCE.loadModel(new ModelSettings(rl, true, useDiffuseLighting(), true, true, null));
+            BakedOBJModel baked = evt.getBakingResult().standaloneModels().get(key);
+            bakedModel = baked == null ? BakedOBJModel.EMPTY : baked;
         }
 
-        /*@Override
-        public ObjModel getModel() {
-            return (ObjModel) super.getModel();
-        }*/
+        public Set<String> getRootComponentNames() {
+            return bakedModel.rootComponentNames();
+        }
+
+        public List<BakedQuad> getQuads(Set<String> parts) {
+            if (parts.isEmpty() || bakedModel.partQuads().isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<BakedQuad> result = new ArrayList<>();
+            for (String part : parts) {
+                List<BakedQuad> quads = bakedModel.partQuads().get(part);
+                if (quads != null && !quads.isEmpty()) {
+                    result.addAll(quads);
+                }
+            }
+            return result;
+        }
 
         protected boolean useDiffuseLighting() {
             return true;
+        }
+
+        private static ModelBaker wrapBaker(ModelBaker delegate) {
+            MaterialBaker delegateMaterials = delegate.materials();
+            MaterialBaker objMaterials = new MaterialBaker() {
+                @Override
+                public Material.Baked get(Material material, ModelDebugName name) {
+                    return delegateMaterials.get(material, name);
+                }
+
+                @Override
+                public Material.Baked reportMissingReference(String reference, ModelDebugName name) {
+                    return delegateMaterials.reportMissingReference(reference, name);
+                }
+
+                @Override
+                public Material.Baked resolveSlot(TextureSlots slots, @Nullable String id, ModelDebugName name) {
+                    if (id == null || id.isEmpty()) {
+                        return delegateMaterials.reportMissingReference(String.valueOf(id), name);
+                    }
+                    Material resolvedMaterial = slots.getMaterial(id);
+                    if (resolvedMaterial != null) {
+                        return delegateMaterials.get(resolvedMaterial, name);
+                    }
+                    if (id.charAt(0) != '#') {
+                        Identifier rl = Identifier.tryParse(id);
+                        if (rl != null) {
+                            return delegateMaterials.get(new Material(rl), name);
+                        }
+                    }
+                    return delegateMaterials.reportMissingReference(id, name);
+                }
+            };
+            return new ModelBaker() {
+                @Override
+                public ResolvedModel getModel(Identifier location) {
+                    return delegate.getModel(location);
+                }
+
+                @Override
+                public BlockStateModelPart missingBlockModelPart() {
+                    return delegate.missingBlockModelPart();
+                }
+
+                @Override
+                public MaterialBaker materials() {
+                    return objMaterials;
+                }
+
+                @Override
+                public Interner interner() {
+                    return delegate.interner();
+                }
+
+                @Override
+                public <T> T compute(SharedOperationKey<T> key) {
+                    return delegate.compute(key);
+                }
+            };
+        }
+
+        public record BakedOBJModel(Set<String> rootComponentNames, Map<String, List<BakedQuad>> partQuads) {
+
+            public static final BakedOBJModel EMPTY = new BakedOBJModel(Collections.emptySet(), Collections.emptyMap());
         }
     }
 

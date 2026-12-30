@@ -15,6 +15,7 @@ public class MekanismEquipmentAssets {
     public static final ResourceKey<EquipmentAsset> JETPACK = createId("jetpack");
     public static final ResourceKey<EquipmentAsset> ARMORED_JETPACK = createId("armored_jetpack");
     public static final ResourceKey<EquipmentAsset> MEKASUIT = createId("mekasuit");
+    public static final ResourceKey<EquipmentAsset> HDPE_ELYTRA = createId("hdpe_elytra");
 
     static ResourceKey<EquipmentAsset> createId(String name) {
         return ResourceKey.create(EquipmentAssets.ROOT_ID, Mekanism.rl(name));
