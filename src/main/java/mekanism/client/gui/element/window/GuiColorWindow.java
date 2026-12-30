@@ -13,6 +13,7 @@ import mekanism.client.gui.element.button.TranslationButton;
 import mekanism.client.gui.element.custom.GuiEntityPreview;
 import mekanism.client.gui.element.text.BackgroundType;
 import mekanism.client.gui.element.text.GuiTextField;
+import mekanism.client.gui.render.GradientRectangleRenderState;
 import mekanism.client.gui.tooltip.TooltipUtils;
 import mekanism.common.Mekanism;
 import mekanism.common.MekanismLang;
@@ -31,6 +32,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.CommonColors;
 import net.minecraft.world.entity.LivingEntity;
+import org.joml.Matrix3x2f;
 import org.jspecify.annotations.Nullable;
 
 public class GuiColorWindow extends GuiWindow {
@@ -141,17 +143,19 @@ public class GuiColorWindow extends GuiWindow {
         }
     }
 
-    //Based on GuiGraphicsExtractor#fillGradient
     private void drawGradient(GuiGraphicsExtractor guiGraphics, int x, int y, int width, int height, Color tl, Color tr, Color bl, Color br) {
-        //TODO - 26.1 GUI rendering
-        /*VertexConsumer buffer = guiGraphics.bufferSource().getBuffer(RenderType.gui());
-        Matrix4f matrix4f = guiGraphics.pose().last().pose();
-        buffer.addVertex(matrix4f, x, y + height, 0).setColor(bl.argb());
-        buffer.addVertex(matrix4f, x + width, y + height, 0).setColor(br.argb());
-        buffer.addVertex(matrix4f, x + width, y, 0).setColor(tr.argb());
-        buffer.addVertex(matrix4f, x, y, 0).setColor(tl.argb());
-        //Note: This technically should probably be flushIfUnmanaged, but I believe we are always unmanaged here, so it is not worth ATing the method to call it
-        guiGraphics.flush();*/
+        guiGraphics.submitGuiElementRenderState(new GradientRectangleRenderState(
+              new Matrix3x2f(guiGraphics.pose()),
+              x,
+              y,
+              x + width,
+              y + height,
+              tl.argb(),
+              tr.argb(),
+              bl.argb(),
+              br.argb(),
+              guiGraphics.peekScissorStack()
+        ));
     }
 
     private void updateTextFromColor() {

@@ -3,12 +3,16 @@ package mekanism.client.gui.element.scroll;
 import com.mojang.math.Axis;
 import java.util.List;
 import java.util.function.Supplier;
+import mekanism.api.math.MathUtils;
 import mekanism.api.robit.RobitSkin;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElement;
 import mekanism.client.gui.element.GuiElementHolder;
 import mekanism.client.gui.element.GuiInnerScreen;
+import mekanism.client.gui.render.RobitSkinGuiRenderState;
 import mekanism.client.gui.tooltip.TooltipUtils;
+import mekanism.client.model.robit.RobitSkinManager;
+import mekanism.client.model.robit.RobitSkinManager.BakeResult;
 import mekanism.common.MekanismLang;
 import mekanism.common.entity.EntityRobit;
 import mekanism.common.registries.MekanismRobitSkins;
@@ -22,8 +26,9 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
-import org.jspecify.annotations.Nullable;
+import org.joml.Matrix3x2f;
 import org.joml.Quaternionf;
+import org.jspecify.annotations.Nullable;
 
 public class GuiRobitSkinSelectScroll extends GuiElement {
 
@@ -179,28 +184,18 @@ public class GuiRobitSkinSelectScroll extends GuiElement {
     private void renderRobit(GuiGraphicsExtractor guiGraphics, ResourceKey<RobitSkin> skinKey, int x, int y, Quaternionf rotation, int index) {
         SkinLookup skinLookup = MekanismRobitSkins.lookup(gui().registryAccess(), skinKey);
         List<Identifier> textures = skinLookup.textures();
-        //TODO - 26.1 robit model
-        /*BakedModel model = MekanismModelCache.INSTANCE.getRobitSkin(skinLookup);
-        if (model == null) {
-            Mekanism.logger.warn("Failed to render skin: {} as it does not have a model.", skinLookup.identifier());
-            return;
-        }
-        MultiBufferSource.BufferSource buffer = guiGraphics.bufferSource();
-        VertexConsumer builder = buffer.getBuffer(RobitSpriteUploader.RENDER_TYPE);
-        PoseStack pose = guiGraphics.pose();
-        pose.pushPose();
-        //Translate to the proper position and do our best job at centering it
-        pose.translate(x + SLOT_DIMENSIONS, y + (int) (0.8 * SLOT_DIMENSIONS), 0);
-        pose.scale(SLOT_DIMENSIONS, SLOT_DIMENSIONS, SLOT_DIMENSIONS);
-        pose.mulPose(Axis.ZP.rotationDegrees(180));
-        pose.rotateAround(rotation,  0.5F, 0.0F, 0.5F);
-        PoseStack.Pose matrixEntry = pose.last();
-        ModelData modelData = ModelData.of(EntityRobit.SKIN_TEXTURE_PROPERTY, MathUtils.getByIndexMod(textures, index));
-        for (BakedQuad quad : model.getQuads(null, null, robit.level().random, modelData, null)) {
-            builder.putBulkData(matrixEntry, quad, 1, 1, 1, 1, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-        }
-        buffer.endBatch(RobitSpriteUploader.RENDER_TYPE);
-
-        pose.popPose();*/
+        Identifier activeTexture = textures.isEmpty() ? null : MathUtils.getByIndexMod(textures, index);
+        BakeResult model = RobitSkinManager.get().getBaked(skinLookup.skin(), activeTexture);
+        guiGraphics.submitPictureInPictureRenderState(new RobitSkinGuiRenderState(
+              model,
+              new Quaternionf(rotation),
+              new Matrix3x2f(guiGraphics.pose()),
+              x,
+              y,
+              x + SLOT_DIMENSIONS,
+              y + SLOT_DIMENSIONS,
+              SLOT_DIMENSIONS,
+              guiGraphics.peekScissorStack()
+        ));
     }
 }

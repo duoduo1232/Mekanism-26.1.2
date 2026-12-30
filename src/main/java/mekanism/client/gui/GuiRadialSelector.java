@@ -1,9 +1,5 @@
 package mekanism.client.gui;
 
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.Tesselator;
-import com.mojang.blaze3d.vertex.VertexFormat.Mode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -14,6 +10,7 @@ import mekanism.api.radial.RadialData;
 import mekanism.api.radial.mode.INestedRadialMode;
 import mekanism.api.radial.mode.IRadialMode;
 import mekanism.api.text.EnumColor;
+import mekanism.client.gui.render.TorusGuiRenderState;
 import mekanism.client.render.lib.ScrollIncrementer;
 import mekanism.common.MekanismLang;
 import mekanism.common.config.MekanismConfig;
@@ -31,20 +28,20 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.joml.Matrix3x2f;
 import org.joml.Matrix3x2fStack;
-import org.joml.Matrix4f;
 
 //TODO: Do we Automatically want to go through nested things if there is only one option and potentially not even allow opening it?
 // For now no as it might be confusing to people what the menu is relating to especially on the Meka-Tool but it is worth thinking more about
 public class GuiRadialSelector extends Screen {
 
     private static final Identifier BACK_BUTTON = MekanismUtils.getResource(ResourceType.GUI_RADIAL, "back.png");
-    private static final float DRAWS = 300;
 
     private static final float INNER = 40, OUTER = 100;
     private static final float MIDDLE_DISTANCE = (INNER + OUTER) / 2F;
@@ -76,7 +73,6 @@ public class GuiRadialSelector extends Screen {
         render(guiGraphics, mouseX, mouseY, centerX, centerY, radialData);
     }
 
-    //TODO - 26.1: rendering
     private <MODE extends IRadialMode> void render(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float centerX, float centerY, RadialData<MODE> radialData) {
         // Calculate number of available modes to switch between
         List<MODE> modes = radialData.getModes();
@@ -96,8 +92,6 @@ public class GuiRadialSelector extends Screen {
         Matrix3x2fStack matrix = guiGraphics.pose();
         matrix.pushMatrix();
         matrix.translate(centerX, centerY);
-        //RenderSystem.enableBlend();
-        //RenderSystem.defaultBlendFunc();
 
         // draw base
         // Note: While there might be slightly better performance only drawing part of the Torus given
@@ -188,11 +182,9 @@ public class GuiRadialSelector extends Screen {
                     text = text.copy().withStyle(ChatFormatting.RESET);
                 }
                 float x = -font.width(text) / 2F;
-                guiGraphics.text(font, text, (int) x, (int) (float) 8, 0xCCFFFFFF, true);
+                guiGraphics.text(font, text, (int) x, 8, 0xCCFFFFFF, true);
                 matrix.popMatrix();
             }
-            //Flush and actually render out the labels
-            //guiGraphics.flush();
         }
 
         matrix.popMatrix();
@@ -250,26 +242,16 @@ public class GuiRadialSelector extends Screen {
         drawTorus(guiGraphics, startAngle, sizeAngle, INNER, OUTER, red, green, blue, alpha);
     }
 
-    //TODO - 26.1: rendering
     private void drawTorus(GuiGraphicsExtractor guiGraphics, float startAngle, float sizeAngle, float inner, float outer, float red, float green, float blue, float alpha) {
-        //RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        //Note: We still use the tesselator as that is what GuiGraphicsExtractor#innerBlit does, and we also need to be able to use a custom vertex mode
-        if (false) {
-            BufferBuilder vertexBuffer = Tesselator.getInstance().begin(Mode.TRIANGLE_STRIP, DefaultVertexFormat.POSITION_COLOR);
-            Matrix4f matrix4f = null;//FIXME guiGraphics.pose().last().pose();
-            float draws = DRAWS * (sizeAngle / 360F);
-            for (int i = 0; i <= draws; i++) {
-                float degrees = startAngle + (i / DRAWS) * 360;
-                float angle = Mth.DEG_TO_RAD * degrees;
-                float cos = Mth.cos(angle);
-                float sin = Mth.sin(angle);
-                vertexBuffer.addVertex(matrix4f, outer * cos, outer * sin, 0)
-                      .setColor(red, green, blue, alpha);
-                vertexBuffer.addVertex(matrix4f, inner * cos, inner * sin, 0)
-                      .setColor(red, green, blue, alpha);
-            }
-            //BufferUploader.drawWithShader(vertexBuffer.buildOrThrow());
-        }
+        guiGraphics.submitGuiElementRenderState(new TorusGuiRenderState(
+              new Matrix3x2f(guiGraphics.pose()),
+              startAngle,
+              sizeAngle,
+              inner,
+              outer,
+              ARGB.colorFromFloat(alpha, red, green, blue),
+              guiGraphics.peekScissorStack()
+        ));
     }
 
     @Nullable

@@ -12,7 +12,10 @@ import mekanism.client.gui.element.gauge.GaugeType;
 import mekanism.client.gui.element.gauge.GuiChemicalGauge;
 import mekanism.client.gui.element.gauge.GuiEnergyGauge;
 import mekanism.client.gui.element.tab.GuiEnergyTab;
+import mekanism.client.gui.render.BoltGuiRenderState;
+import mekanism.client.render.MekanismRenderer;
 import mekanism.client.render.lib.effect.BoltRenderer;
+import mekanism.client.render.lib.effect.BoltRenderer.BoltGuiQuads;
 import mekanism.common.MekanismLang;
 import mekanism.common.inventory.container.tile.MekanismTileContainer;
 import mekanism.common.inventory.warning.WarningTracker.WarningType;
@@ -24,11 +27,13 @@ import mekanism.common.lib.effect.BoltEffect.FadeFunction;
 import mekanism.common.lib.effect.BoltEffect.SpawnFunction;
 import mekanism.common.tile.machine.TileEntityAntiprotonicNucleosynthesizer;
 import mekanism.common.util.text.TextUtils;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3x2f;
 
 public class GuiAntiprotonicNucleosynthesizer extends GuiConfigurableTile<TileEntityAntiprotonicNucleosynthesizer,
       MekanismTileContainer<TileEntityAntiprotonicNucleosynthesizer>> {
@@ -83,17 +88,25 @@ public class GuiAntiprotonicNucleosynthesizer extends GuiConfigurableTile<TileEn
         renderTitleText(guiGraphics);
         renderInventoryText(guiGraphics);
         super.drawForegroundText(guiGraphics, mouseX, mouseY);
-        //TODO - 26.1: gui rendering
-        //PoseStack pose = guiGraphics.pose();
-        //pose.pushPose();
-        //pose.translate(0, 0, 100);
-        ////TODO - 26.1: I think it is this?
-        ////guiGraphics.submitGuiElementRenderState();
-        //MultiBufferSource.BufferSource renderer = guiGraphics.bufferSource();
-        //float partialTicks = MekanismRenderer.getPartialTick();
-        //bolt.update(this, boltSupplier.get(), partialTicks);
-        //bolt.render(gameTime, partialTicks, pose, renderer);
-        //renderer.endBatch(MekanismRenderType.MEK_LIGHTNING);
-        //pose.popPose();
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level != null) {
+            long gameTime = minecraft.level.getGameTime();
+            float partialTicks = MekanismRenderer.getPartialTick();
+            bolt.update(this, boltSupplier.get(), gameTime, partialTicks);
+            List<BoltGuiQuads> batches = bolt.collectGuiQuads(gameTime, partialTicks);
+            if (!batches.isEmpty()) {
+                guiGraphics.enableScissor(46, 19, 148, 85);
+                guiGraphics.submitGuiElementRenderState(new BoltGuiRenderState(
+                      new Matrix3x2f(guiGraphics.pose()),
+                      batches,
+                      46,
+                      19,
+                      148,
+                      85,
+                      guiGraphics.peekScissorStack()
+                ));
+                guiGraphics.disableScissor();
+            }
+        }
     }
 }

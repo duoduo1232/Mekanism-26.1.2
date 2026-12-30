@@ -1,6 +1,5 @@
 package mekanism.client.render.hud;
 
-import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
 import java.util.List;
 import mekanism.api.gear.IModuleContainer;
@@ -31,7 +30,7 @@ import net.neoforged.neoforge.transfer.item.ItemResource;
 import org.jspecify.annotations.Nullable;
 import org.joml.Matrix3x2f;
 import org.joml.Matrix3x2fStack;
-import org.joml.Matrix4f;
+import org.joml.Matrix3x2fc;
 
 public class MekanismHUD implements GuiLayer {
 
@@ -130,8 +129,7 @@ public class MekanismHUD implements GuiLayer {
                         //Align text to right if hud is reversed, otherwise align to the left
                         //Note: that we always offset by 2 pixels from the edge of the screen regardless of how it is aligned
                         int x = reverseHud ? xScale - textWidth - 2 : 2;
-                        //TODO - 26.1: rendering
-                        //delayedDraws.add(new DelayedString(matrix, text, x, y, 0xFFC8C8C8, true));
+                        delayedDraws.add(new DelayedString(matrix, text, x, y, 0xFFC8C8C8, true));
                         y += 9;
                     }
                     y += 2;
@@ -150,9 +148,6 @@ public class MekanismHUD implements GuiLayer {
                 for (DelayedString delayedDraw : delayedDraws) {
                     delayedDraw.draw(graphics, font);
                 }
-                //Flush once at the end of the draws
-                //TODO - 26.1: rendering
-                //graphics.flush();
             }
         }
     }
@@ -173,7 +168,7 @@ public class MekanismHUD implements GuiLayer {
         void add(IItemHUDProvider hudProvider, List<Component> existing, Player player, ItemStack stack, EquipmentSlot slot);
     }
 
-    public record DelayedString(Matrix4f matrix, Component component, float x, float y, int color, boolean dropShadow) {
+    public record DelayedString(Matrix3x2f matrix, Component component, float x, float y, int color, boolean dropShadow) {
 
         public DelayedString {
             if (ARGB.alpha(color) == 0) {
@@ -181,13 +176,17 @@ public class MekanismHUD implements GuiLayer {
             }
         }
 
-        public DelayedString(PoseStack pose, Component component, float x, float y, int color, boolean dropShadow) {
-            this(new Matrix4f(pose.last().pose()), component, x, y, color, dropShadow);
+        public DelayedString(Matrix3x2fc pose, Component component, float x, float y, int color, boolean dropShadow) {
+            this(new Matrix3x2f(pose), component, x, y, color, dropShadow);
         }
 
         public void draw(GuiGraphicsExtractor graphics, Font font) {
-            //TODO - 26.1: use the matrix? yeet Delayed String completely?
-            graphics.text(font, component, (int) x, (int) y, color, dropShadow);
+            Matrix3x2fStack pose = graphics.pose();
+            pose.pushMatrix();
+            pose.set(matrix);
+            pose.translate(x, y);
+            graphics.text(font, component, 0, 0, color, dropShadow);
+            pose.popMatrix();
         }
     }
 }
