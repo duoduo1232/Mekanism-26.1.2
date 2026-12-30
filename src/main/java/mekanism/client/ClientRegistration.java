@@ -1,8 +1,8 @@
 package mekanism.client;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import com.google.common.reflect.TypeToken;
 import mekanism.api.gear.IModuleHelper;
 import mekanism.api.tier.BaseTier;
 import mekanism.client.gui.GuiBoilerStats;
@@ -125,7 +125,6 @@ import mekanism.client.render.item.gear.RenderJetpack;
 import mekanism.client.render.item.gear.RenderScubaMask;
 import mekanism.client.render.item.gear.RenderScubaTank;
 import mekanism.client.render.layer.MekanismArmorLayer;
-import mekanism.client.render.layer.MekanismElytraLayer;
 import mekanism.client.render.tileentity.RenderBin;
 import mekanism.client.render.tileentity.RenderDigitalMiner;
 import mekanism.client.render.tileentity.RenderDimensionalStabilizer;
@@ -172,9 +171,9 @@ import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.client.renderer.entity.layers.RenderLayer;
-import net.minecraft.client.renderer.entity.layers.WingsLayer;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.Util;
 import net.minecraft.world.entity.EntityType;
@@ -203,6 +202,7 @@ import net.neoforged.neoforge.client.event.RegisterSelectItemModelPropertyEvent;
 import net.neoforged.neoforge.client.event.RegisterSpecialModelRendererEvent;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import net.neoforged.neoforge.client.renderstate.RegisterRenderStateModifiersEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
 @EventBusSubscriber(modid = Mekanism.MODID, value = Dist.CLIENT)
@@ -250,6 +250,15 @@ public class ClientRegistration {
         //Render status overlay after item name rather than action bar (record_overlay) so that things like the sleep fade will render in front of our overlay
         event.registerAbove(VanillaGuiLayers.SELECTED_ITEM_NAME, Mekanism.rl("status_overlay"), MekanismStatusOverlay.INSTANCE);
         event.registerAbove(VanillaGuiLayers.SUBTITLE_OVERLAY, Mekanism.rl("hud"), MekanismHUD.INSTANCE);
+    }
+
+    @SubscribeEvent
+    public static void registerRenderStateModifiers(RegisterRenderStateModifiersEvent event) {
+        event.registerEntityModifier(new TypeToken<LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?>>() {}, (entity, state) -> {
+            if (state instanceof HumanoidRenderState humanoidState) {
+                MekaSuitArmor.extractRenderData(entity, humanoidState);
+            }
+        });
     }
 
     @SubscribeEvent
@@ -542,34 +551,17 @@ public class ClientRegistration {
 
     private static <STATE extends HumanoidRenderState, MODEL extends EntityModel<STATE>> void addCustomLayers(EntityType<?> type,
           LivingEntityRenderer<?, STATE, MODEL> renderer, EntityRendererProvider.Context context) {
-        int layerTypes = 2;
-        Map<String, RenderLayer<STATE, MODEL>> layersToAdd = new HashMap<>(layerTypes);
         for (RenderLayer<STATE, MODEL> layerRenderer : renderer.layers) {
             //Validate against the layer render being null, as it seems like some mods do stupid things and add in null layers
             //noinspection ConstantValue
-            if (layerRenderer != null) {
-                //Only allow an exact class match, so we don't add to modded entities that only have a modded extended armor or elytra layer
-                Class<?> layerClass = layerRenderer.getClass();
-                if (layerClass == HumanoidArmorLayer.class) {
-                    //Note: We know that the MODEL is actually an instance of HumanoidModel, or there wouldn't be a
-                    //noinspection unchecked,rawtypes
-                    layersToAdd.put("Armor", new MekanismArmorLayer(renderer, (HumanoidArmorLayer<?, ?, ?>) layerRenderer, context.getEquipmentRenderer()));
-                    if (layersToAdd.size() == layerTypes) {
-                        break;
-                    }
-                } else if (layerClass == WingsLayer.class) {
-                    layersToAdd.put("Elytra", new MekanismElytraLayer<>(renderer, context.getModelSet(), context.getEquipmentRenderer()));
-                    if (layersToAdd.size() == layerTypes) {
-                        break;
-                    }
-                }
-            }
-        }
-        if (!layersToAdd.isEmpty()) {
-            String entityName = Util.getRegisteredName(BuiltInRegistries.ENTITY_TYPE, type);
-            for (Map.Entry<String, RenderLayer<STATE, MODEL>> entry : layersToAdd.entrySet()) {
-                renderer.addLayer(entry.getValue());
-                Mekanism.logger.debug("Added Mekanism {} Layer to entity of type: {}", entry.getKey(), entityName);
+            if (layerRenderer != null && layerRenderer.getClass() == HumanoidArmorLayer.class) {
+                //Only allow an exact class match, so we don't add to modded entities that only have a modded extended armor layer
+                //Note: We know that the MODEL is actually an instance of HumanoidModel
+                //noinspection unchecked,rawtypes
+                renderer.addLayer(new MekanismArmorLayer(renderer, (HumanoidArmorLayer<?, ?, ?>) layerRenderer, context.getEquipmentRenderer()));
+                String entityName = Util.getRegisteredName(BuiltInRegistries.ENTITY_TYPE, type);
+                Mekanism.logger.debug("Added Mekanism Armor Layer to entity of type: {}", entityName);
+                break;
             }
         }
     }

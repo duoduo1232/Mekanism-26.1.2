@@ -1,8 +1,10 @@
 package mekanism.client.render;
 
 import java.util.function.Function;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
 
 public class MekanismRenderType {
@@ -78,14 +80,15 @@ public static final RenderType MEK_LIGHTNING = RenderTypes.lightning();/*RenderT
                 .createCompositeState(false)
     );*/
 
-    public static final RenderType MEKASUIT = null;/*RenderType.create("mekasuit", DefaultVertexFormat.NEW_ENTITY, Mode.QUADS, 131_072, true, false,
-          RenderType.CompositeState.builder()
-                .setShaderState(MekanismShaders.MEKASUIT.shard)
-                .setTextureState(RenderType.BLOCK_SHEET)
-                .setLightmapState(RenderType.LIGHTMAP)
-                .setOverlayState(RenderType.OVERLAY)
-                .createCompositeState(true)
-    );*/
+    public static final RenderType MEKASUIT = RenderType.create("mekasuit",
+          RenderSetup.builder(MekanismShaders.MEKASUIT)
+                .withTexture("Sampler0", TextureAtlas.LOCATION_ITEMS)
+                .useLightmap()
+                .useOverlay()
+                .affectsCrumbling()
+                .bufferSize(131_072)
+                .createRenderSetup()
+    );
 
     public static final Function<Identifier, RenderType> SPS = null;/*Util.memoize(resourceLocation -> {
         RenderType.CompositeState state = RenderType.CompositeState.builder()
