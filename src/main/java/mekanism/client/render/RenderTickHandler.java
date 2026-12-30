@@ -198,8 +198,9 @@ public class RenderTickHandler {
             renderState.isCrouching = false;
             renderState.swimAmount = 0.0F;
             model.setupAnim(renderState);
-            armor.renderArm(model, event.getPoseStack(), event.getSubmitNodeCollector(), event.getPackedLight(), renderState, chestStack, rightHand);
-            event.setCanceled(true);
+            if (armor.renderArm(model, event.getPoseStack(), event.getSubmitNodeCollector(), event.getPackedLight(), renderState, chestStack, rightHand)) {
+                event.setCanceled(true);
+            }
         }
     }
 

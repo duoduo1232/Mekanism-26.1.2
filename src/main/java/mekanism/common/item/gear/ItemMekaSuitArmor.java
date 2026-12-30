@@ -38,6 +38,7 @@ import mekanism.common.content.gear.IModuleContainerItem;
 import mekanism.common.content.gear.Module;
 import mekanism.common.content.gear.ModuleContainer;
 import mekanism.common.content.gear.ModuleHelper;
+import mekanism.common.content.gear.mekasuit.ModuleElytraUnit;
 import mekanism.common.content.gear.mekasuit.ModuleJetpackUnit;
 import mekanism.common.item.interfaces.IJetpackItem;
 import mekanism.common.lib.transaction.TransactionHelper;
@@ -48,15 +49,19 @@ import mekanism.common.registries.MekanismFluids;
 import mekanism.common.registries.MekanismModules;
 import mekanism.common.util.ChemicalUtils;
 import mekanism.common.util.ItemAccessUtils;
+import mekanism.common.util.MekanismUtils;
 import mekanism.common.util.StorageUtils;
+import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup.RegistryLookup;
 import net.minecraft.core.TypedInstance;
 import net.minecraft.core.component.DataComponentGetter;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Unit;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -73,6 +78,7 @@ import net.minecraft.world.item.component.TooltipDisplay;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.item.equipment.ArmorType;
+import net.minecraft.world.level.gameevent.GameEvent;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.common.Tags;
@@ -242,6 +248,18 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
     @Override
     public void inventoryTick(ItemStack stack, ServerLevel level, Entity entity, @Nullable EquipmentSlot slot) {
         super.inventoryTick(stack, level, entity, slot);
+        if (armorType == ArmorType.CHESTPLATE) {
+            boolean canFly = slot == EquipmentSlot.CHEST && entity instanceof LivingEntity living && canElytraFly(stack, living);
+            boolean hasGlider = stack.has(DataComponents.GLIDER);
+            if (canFly && !hasGlider) {
+                stack.set(DataComponents.GLIDER, Unit.INSTANCE);
+            } else if (!canFly && hasGlider) {
+                stack.remove(DataComponents.GLIDER);
+            }
+            if (canFly && entity instanceof LivingEntity living && living.isFallFlying()) {
+                elytraFlightTick(stack, living, living.getFallFlyingTicks());
+            }
+        }
         if (slot != null && slot.getType() == Type.HUMANOID_ARMOR && entity instanceof Player player) {
             ModuleContainer container = ModuleHelper.get().getModuleContainer(stack);
             if (container != null) {
@@ -309,27 +327,27 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
         return slotType == armorType.getSlot() && getModules(instance).stream().anyMatch(IModule::handlesModeChange);
     }
 
-    //TODO - 26.1 Elytra unit
-    /*@Override
     public boolean canElytraFly(ItemStack stack, LivingEntity entity) {
-        if (getType() == ArmorType.CHESTPLATE && !entity.isShiftKeyDown()) {
+        if (armorType == ArmorType.CHESTPLATE && !entity.isShiftKeyDown()) {
             //Don't allow elytra flight if the player is sneaking. This lets the player exit elytra flight early
             IModuleContainer container = moduleContainer(stack);
             if (container != null) {
                 IModule<ModuleElytraUnit> elytra = container.getIfEnabled(MekanismModules.ELYTRA_UNIT);
-                if (elytra != null && elytra.canUseEnergy(entity, stack, MekanismConfig.gear.mekaSuitElytraEnergyUsage.get())) {
-                    //If we can use the elytra, check if the jetpack unit is also installed, and if it is,
-                    // only mark that we can use the elytra if the jetpack is not set to hover or if it is if it has no hydrogen stored
-                    IModule<ModuleJetpackUnit> jetpack = container.getIfEnabled(MekanismModules.JETPACK_UNIT);
-                    return jetpack == null || jetpack.getCustomInstance().mode() != JetpackMode.HOVER ||
-                           StorageUtils.getContainedChemical(stack, MekanismChemicals.HYDROGEN).isEmpty();
+                if (elytra != null) {
+                    ItemAccess itemAccess = ItemAccessUtils.sideEffectFreeAccess(stack);
+                    if (elytra.hasEnoughEnergy(entity, itemAccess, MekanismConfig.gear.mekaSuitElytraEnergyUsage.get(), null)) {
+                        //If we can use the elytra, check if the jetpack unit is also installed, and if it is,
+                        // only mark that we can use the elytra if the jetpack is not set to hover or if it is if it has no hydrogen stored
+                        IModule<ModuleJetpackUnit> jetpack = container.getIfEnabled(MekanismModules.JETPACK_UNIT);
+                        return jetpack == null || jetpack.getCustomInstance().mode() != JetpackMode.HOVER ||
+                               !ChemicalUtils.hasChemicalOfType(itemAccess, MekanismChemicals.HYDROGEN);
+                    }
                 }
             }
         }
         return false;
     }
 
-    @Override
     public boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks) {
         //Note: As canElytraFly is checked just before this we don't bother validating ahead of time we have the energy
         // or that we are the correct slot
@@ -339,14 +357,17 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
                 if (nextFlightTicks % SharedConstants.TICKS_PER_SECOND == 0) {
                     IModule<ModuleElytraUnit> module = getEnabledModule(stack, MekanismModules.ELYTRA_UNIT);
                     if (module != null) {
-                        module.useEnergy(entity, stack, MekanismConfig.gear.mekaSuitElytraEnergyUsage.get());
+                        try (Transaction transaction = TransactionHelper.openTransactionSafe()) {
+                            module.useAllEnergy(entity, ItemAccess.forStack(stack), MekanismConfig.gear.mekaSuitElytraEnergyUsage.get(), transaction);
+                            transaction.commit();
+                        }
                     }
                 }
                 entity.gameEvent(GameEvent.ELYTRA_GLIDE);
             }
         }
         return true;
-    }*/
+    }
 
     @Override
     public boolean canUseJetpack(ItemAccess itemAccess) {

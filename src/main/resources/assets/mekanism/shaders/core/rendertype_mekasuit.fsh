@@ -1,21 +1,17 @@
-#version 150
+#version 330
 
-#moj_import <fog.glsl>
+#moj_import <minecraft:fog.glsl>
+#moj_import <minecraft:dynamictransforms.glsl>
 
 uniform sampler2D Sampler0;
 
-uniform vec4 ColorModulator;
-uniform float FogStart;
-uniform float FogEnd;
-uniform vec4 FogColor;
-
-in float vertexDistance;
+in float sphericalVertexDistance;
+in float cylindricalVertexDistance;
 in vec4 vertexColor;
 in vec4 shadedVertexColor;
 in vec4 lightMapColor;
 in vec4 overlayColor;
 in vec2 texCoord0;
-in vec4 normal;
 
 out vec4 fragColor;
 
@@ -33,15 +29,15 @@ void main() {
     }
     color.rgb = mix(overlayColor.rgb, color.rgb, overlayColor.a);
     color *= lightMapColor;
-    fragColor = linear_fog(color, vertexDistance, FogStart, FogEnd, FogColor);
+    fragColor = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
 }
 
 bool shouldTint(float red, float green, float blue) {
-    float min = min(min(red, green), blue);
-    float max = max(max(red, green), blue);
-    float delta = max - min;
+    float minC = min(min(red, green), blue);
+    float maxC = max(max(red, green), blue);
+    float delta = maxC - minC;
     //Calculate Saturation and Value components of HSV
-    float saturation = max == 0.0 ? 0.0 : delta / max;
-    float value = max;
+    float saturation = maxC == 0.0 ? 0.0 : delta / maxC;
+    float value = maxC;
     return value >= 0.48 && saturation <= 0.15;
 }

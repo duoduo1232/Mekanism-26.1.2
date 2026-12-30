@@ -1,51 +1,25 @@
 package mekanism.client.render;
 
-//TODO - 26.1 shaders
-/*import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormat;
-import java.io.IOException;
-import java.util.function.Supplier;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import mekanism.common.Mekanism;
-import net.minecraft.resources.Identifier;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
 
 @EventBusSubscriber(modid = Mekanism.MODID, value = Dist.CLIENT)
 public class MekanismShaders {
 
-    static final ShaderTracker MEKASUIT = new ShaderTracker();
-    //Merge of position_color_tex and rendertype_lightning
-    static final ShaderTracker SPS = new ShaderTracker();
-    //Copy of position_color_tex with support for fog
-    static final ShaderTracker FLAME = new ShaderTracker();
+    public static final RenderPipeline MEKASUIT = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+          .withLocation(Mekanism.rl("pipeline/mekasuit"))
+          .withVertexShader(Mekanism.rl("core/rendertype_mekasuit"))
+          .withFragmentShader(Mekanism.rl("core/rendertype_mekasuit"))
+          .withSampler("Sampler1")
+          .build();
 
     @SubscribeEvent
-    public static void shaderRegistry(RegisterShadersEvent event) throws IOException {
-        registerShader(event, Mekanism.rl("rendertype_flame"), DefaultVertexFormat.POSITION_TEX_COLOR, FLAME);
-        registerShader(event, Mekanism.rl("rendertype_mekasuit"), DefaultVertexFormat.NEW_ENTITY, MEKASUIT);
-        registerShader(event, Mekanism.rl("rendertype_sps"), DefaultVertexFormat.POSITION_TEX_COLOR, SPS);
+    public static void registerRenderPipelines(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(MEKASUIT);
     }
-
-    private static void registerShader(RegisterShadersEvent event, Identifier shaderLocation, VertexFormat vertexFormat, ShaderTracker tracker) throws IOException {
-        event.registerShader(new ShaderInstance(event.getResourceProvider(), shaderLocation, vertexFormat), tracker::setInstance);
-    }
-
-    static class ShaderTracker implements Supplier<ShaderInstance> {
-
-        private ShaderInstance instance;
-        final ShaderStateShard shard = new ShaderStateShard(this);
-
-        private ShaderTracker() {
-        }
-
-        private void setInstance(ShaderInstance instance) {
-            this.instance = instance;
-        }
-
-        @Override
-        public ShaderInstance get() {
-            return instance;
-        }
-    }
-}*/
+}
