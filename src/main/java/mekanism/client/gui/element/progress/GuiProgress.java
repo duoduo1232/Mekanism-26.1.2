@@ -4,13 +4,20 @@ import java.util.function.BooleanSupplier;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiTexturedElement;
 import mekanism.client.gui.element.progress.IProgressInfoHandler.IBooleanProgressInfoHandler;
+import mekanism.client.gui.render.ColoredBlitRenderState;
 import mekanism.client.recipe_viewer.interfaces.IRecipeViewerRecipeArea;
 import mekanism.client.recipe_viewer.type.IRecipeViewerRecipeType;
 import mekanism.common.inventory.warning.ISupportsWarning;
 import mekanism.common.inventory.warning.WarningTracker.WarningType;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.render.TextureSetup;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.util.CommonColors;
+import org.joml.Matrix3x2f;
 import org.jspecify.annotations.Nullable;
 
 public class GuiProgress extends GuiTexturedElement implements IRecipeViewerRecipeArea<GuiProgress>, ISupportsWarning<GuiProgress> {
@@ -108,18 +115,13 @@ public class GuiProgress extends GuiTexturedElement implements IRecipeViewerReci
             guiGraphics.blit(RenderPipelines.GUI_TEXTURED, resource, x, y, uOffset, vOffset, width, height, textureWidth, textureHeight);
             return;
         }
-        //TODO - 26.1: rendering, possible PIP
-        /*int colorFrom = colorDetails.getColorFrom();
+        int colorFrom = colorDetails.getColorFrom();
         int colorTo = colorDetails.getColorTo();
         if (colorFrom == CommonColors.WHITE && colorTo == CommonColors.WHITE) {
             //No coloring needed, just use the normal blit method
             guiGraphics.blit(RenderPipelines.GUI_TEXTURED, resource, x, y, uOffset, vOffset, width, height, textureWidth, textureHeight);
             return;
         }
-        //Merge of blit and fillGradient
-        int x2 = x + width;
-        int y2 = y + height;
-        Matrix4f matrix = guiGraphics.pose().last().pose();
         float minU = uOffset / textureWidth;
         float maxU = (uOffset + width) / textureWidth;
         float minV = vOffset / textureHeight;
@@ -140,62 +142,41 @@ public class GuiProgress extends GuiTexturedElement implements IRecipeViewerReci
         redTo = redFrom + percent * (redTo - redFrom);
         greenTo = greenFrom + percent * (greenTo - greenFrom);
         blueTo = blueFrom + percent * (blueTo - blueFrom);
+        int startColor = colorFrom;
+        int endColor = ARGB.colorFromFloat(alphaTo, redTo, greenTo, blueTo);
         if (type.isReverse()) {
             //If we are going in the reverse direction flip the color portions
             // We have to do this here, instead of when we set colorFrom and colorTo
             // to ensure that the percentage is properly taken into account
-            float alphaTemp = alphaTo;
-            float redTemp = redTo;
-            float greenTemp = greenTo;
-            float blueTemp = blueTo;
-            alphaTo = alphaFrom;
-            redTo = redFrom;
-            greenTo = greenFrom;
-            blueTo = blueFrom;
-            alphaFrom = alphaTemp;
-            redFrom = redTemp;
-            greenFrom = greenTemp;
-            blueFrom = blueTemp;
+            int temp = endColor;
+            endColor = startColor;
+            startColor = temp;
         }
-        //Prep colored blit
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShaderTexture(0, resource);
-        RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
+        int topLeftColor = startColor;
+        int topRightColor = type.isVertical() ? startColor : endColor;
+        int bottomLeftColor = type.isVertical() ? endColor : startColor;
+        int bottomRightColor = endColor;
 
-        BufferBuilder builder = Tesselator.getInstance().begin(Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-
-        if (type.isVertical()) {
-            builder.addVertex(matrix, x, y2, 0)
-                  .setUv(minU, maxV)
-                  .setColor(redTo, greenTo, blueTo, alphaTo);
-            builder.addVertex(matrix, x2, y2, 0)
-                  .setUv(maxU, maxV)
-                  .setColor(redTo, greenTo, blueTo, alphaTo);
-            builder.addVertex(matrix, x2, y, 0)
-                  .setUv(maxU, minV)
-                  .setColor(redFrom, greenFrom, blueFrom, alphaFrom);
-            builder.addVertex(matrix, x, y, 0)
-                  .setUv(minU, minV)
-                  .setColor(redFrom, greenFrom, blueFrom, alphaFrom);
-        } else {
-            builder.addVertex(matrix, x, y2, 0)
-                  .setUv(minU, maxV)
-                  .setColor(redFrom, greenFrom, blueFrom, alphaFrom);
-            builder.addVertex(matrix, x2, y2, 0)
-                  .setUv(maxU, maxV)
-                  .setColor(redTo, greenTo, blueTo, alphaTo);
-            builder.addVertex(matrix, x2, y, 0)
-                  .setUv(maxU, minV)
-                  .setColor(redTo, greenTo, blueTo, alphaTo);
-            builder.addVertex(matrix, x, y, 0)
-                  .setUv(minU, minV)
-                  .setColor(redFrom, greenFrom, blueFrom, alphaFrom);
-        }
-
-        BufferUploader.drawWithShader(builder.buildOrThrow());
-        //Reset blit and fill gradient states
-        RenderSystem.disableBlend();*/
+        AbstractTexture texture = Minecraft.getInstance().getTextureManager().getTexture(resource);
+        TextureSetup textureSetup = TextureSetup.singleTexture(texture.getTextureView(), texture.getSampler());
+        guiGraphics.submitGuiElementRenderState(new ColoredBlitRenderState(
+              RenderPipelines.GUI_TEXTURED,
+              textureSetup,
+              new Matrix3x2f(guiGraphics.pose()),
+              x,
+              y,
+              x + width,
+              y + height,
+              minU,
+              maxU,
+              minV,
+              maxV,
+              topLeftColor,
+              topRightColor,
+              bottomLeftColor,
+              bottomRightColor,
+              guiGraphics.peekScissorStack()
+        ));
     }
 
     public interface ColorDetails {

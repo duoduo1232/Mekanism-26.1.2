@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +73,37 @@ public class BoltRenderer {
                 }
             }
         }
+    }
+
+    public List<BoltGuiQuads> collectGuiQuads(long gameTime, float partialTicks) {
+        Timestamp timestamp = new Timestamp(gameTime, partialTicks);
+        boolean refresh = timestamp.isPassed(refreshTimestamp, 1 / REFRESH_TIME);
+        if (refresh) {
+            refreshTimestamp = timestamp;
+        }
+        List<BoltGuiQuads> result = new ArrayList<>();
+        synchronized (boltOwners) {
+            for (Iterator<Map.Entry<Object, BoltOwnerData>> iter = boltOwners.entrySet().iterator(); iter.hasNext(); ) {
+                Map.Entry<Object, BoltOwnerData> entry = iter.next();
+                BoltOwnerData data = entry.getValue();
+                if (refresh) {
+                    tickAndRemove(data, timestamp);
+                }
+                if (data.bolts.isEmpty() && data.lastBolt != null && data.lastBolt.getSpawnFunction().isConsecutive()) {
+                    data.addBolt(new BoltInstance(data.lastBolt, timestamp), timestamp, random);
+                }
+                for (BoltInstance bolt : data.bolts) {
+                    BoltGuiQuads guiQuads = bolt.collectGuiQuads(timestamp);
+                    if (guiQuads != null) {
+                        result.add(guiQuads);
+                    }
+                }
+                if (data.bolts.isEmpty() && timestamp.isPassed(data.lastUpdateTimestamp, MAX_OWNER_TRACK_TIME)) {
+                    iter.remove();
+                }
+            }
+        }
+        return result;
     }
 
     private static void tickAndRemove(BoltOwnerData data, Timestamp timestamp) {
@@ -144,9 +176,22 @@ public class BoltRenderer {
             }
         }
 
+        @Nullable
+        public BoltGuiQuads collectGuiQuads(Timestamp timestamp) {
+            float lifeScale = timestamp.subtract(createdTimestamp).value() / bolt.getLifespan();
+            RenderBounds bounds = bolt.getFadeFunction().getRenderBounds(renderQuads.size(), lifeScale);
+            if (bounds.start() >= bounds.end()) {
+                return null;
+            }
+            return new BoltGuiQuads(renderQuads, bounds.start(), bounds.end(), bolt.getColor().argb());
+        }
+
         public boolean tick(Timestamp timestamp) {
             return timestamp.isPassed(createdTimestamp, bolt.getLifespan());
         }
+    }
+
+    public record BoltGuiQuads(List<BoltQuads> quads, int start, int end, int color) {
     }
 
     public static class Timestamp {

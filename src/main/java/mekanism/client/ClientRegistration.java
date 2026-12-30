@@ -65,6 +65,9 @@ import mekanism.client.gui.qio.GuiQIOImporter;
 import mekanism.client.gui.qio.GuiQIOItemFrequencySelect;
 import mekanism.client.gui.qio.GuiQIORedstoneAdapter;
 import mekanism.client.gui.qio.GuiQIOTileFrequencySelect;
+import mekanism.client.gui.render.BoltGuiRenderState;
+import mekanism.client.gui.render.RobitSkinGuiRenderState;
+import mekanism.client.gui.render.RobitSkinPiPRenderer;
 import mekanism.client.gui.robit.GuiRobitCrafting;
 import mekanism.client.gui.robit.GuiRobitInventory;
 import mekanism.client.gui.robit.GuiRobitMain;
@@ -199,6 +202,8 @@ import net.neoforged.neoforge.client.event.RegisterItemModelsEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
+import net.neoforged.neoforge.client.event.RegisterPictureInPictureRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
 import net.neoforged.neoforge.client.event.RegisterSelectItemModelPropertyEvent;
 import net.neoforged.neoforge.client.event.RegisterSpecialModelRendererEvent;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
@@ -250,6 +255,16 @@ public class ClientRegistration {
         //Render status overlay after item name rather than action bar (record_overlay) so that things like the sleep fade will render in front of our overlay
         event.registerAbove(VanillaGuiLayers.SELECTED_ITEM_NAME, Mekanism.rl("status_overlay"), MekanismStatusOverlay.INSTANCE);
         event.registerAbove(VanillaGuiLayers.SUBTITLE_OVERLAY, Mekanism.rl("hud"), MekanismHUD.INSTANCE);
+    }
+
+    @SubscribeEvent
+    public static void registerPictureInPictureRenderers(RegisterPictureInPictureRenderersEvent event) {
+        event.register(RobitSkinGuiRenderState.class, RobitSkinPiPRenderer::new);
+    }
+
+    @SubscribeEvent
+    public static void registerRenderPipelines(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(BoltGuiRenderState.GUI_LIGHTNING);
     }
 
     @SubscribeEvent
