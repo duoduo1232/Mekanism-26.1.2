@@ -35,6 +35,8 @@ public class TransmitterRenderState extends BlockEntityRenderState {
     public static class PipeRenderState extends BufferedTransmitterRenderState {
 
         public RenderResizableCuboid.@Nullable TexturePicker fluidTexture;
+        @Nullable
+        public TextureAtlasSprite fluidSprite;
         public int fluidTint = CommonColors.WHITE;
         public int glow;
         public int stage;
