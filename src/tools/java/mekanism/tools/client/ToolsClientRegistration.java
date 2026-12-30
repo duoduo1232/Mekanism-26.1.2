@@ -1,7 +1,13 @@
 package mekanism.tools.client;
 
+import mekanism.client.render.armor.ICustomArmor;
+import mekanism.client.render.armor.ISpecialGear;
+import mekanism.tools.client.render.GlowArmor;
 import mekanism.tools.client.render.item.RenderMekanismShieldItem.UnbakedShield;
 import mekanism.tools.common.MekanismTools;
+import mekanism.tools.common.registries.ToolsItems;
+import net.minecraft.client.resources.model.EquipmentClientInfo;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -16,18 +22,18 @@ public class ToolsClientRegistration {
 
     @SubscribeEvent
     public static void registerClientExtensions(RegisterClientExtensionsEvent event) {
-        //TODO - 26.1: code updated to compile, but a singleton doesn't seem right? Probably should make a new instance for each?
-        /*event.registerItem(new IClientItemExtensions() {
+        event.registerItem(new ISpecialGear() {
             @Override
-            public Model getHumanoidArmorModel(ItemStack itemStack, EquipmentClientInfo.LayerType layerType, Model original) {
-                if (!(original instanceof HumanoidModel<?> humanoidModel)) {
-                    return original;
-                }
-                return GlowArmor.wrap(humanoidModel);
+            public ICustomArmor gearModel() {
+                return GlowArmor.INSTANCE;
             }
-        }, ToolsItems.REFINED_GLOWSTONE_HELMET, ToolsItems.REFINED_GLOWSTONE_CHESTPLATE, ToolsItems.REFINED_GLOWSTONE_LEGGINGS, ToolsItems.REFINED_GLOWSTONE_BOOTS);*/
 
-
+            @Override
+            public int getArmorLayerTintColor(ItemStack stack, EquipmentClientInfo.Layer layer, int layerIdx, int fallbackColor) {
+                //Skip vanilla base armor rendering so GlowArmor renders full-bright without z-fighting
+                return 0;
+            }
+        }, ToolsItems.REFINED_GLOWSTONE_HELMET, ToolsItems.REFINED_GLOWSTONE_CHESTPLATE, ToolsItems.REFINED_GLOWSTONE_LEGGINGS, ToolsItems.REFINED_GLOWSTONE_BOOTS);
     }
 
     @SubscribeEvent

@@ -3,10 +3,14 @@ package mekanism.client.render.tileentity;
 import com.google.common.primitives.Ints;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import mekanism.client.model.MekanismModelCache;
+import mekanism.client.render.MekanismRenderType;
 import mekanism.client.render.MekanismRenderer;
 import mekanism.client.render.MekanismRenderer.FluidTextureType;
 import mekanism.client.render.ModelRenderer;
@@ -14,26 +18,30 @@ import mekanism.client.render.RenderResizableCuboid;
 import mekanism.client.render.tileentity.RenderNutritionalLiquifier.LiquifierRenderState;
 import mekanism.common.base.ProfilerConstants;
 import mekanism.common.tile.machine.TileEntityNutritionalLiquifier;
-import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.particle.SingleQuadParticle.FacingCameraMode;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.block.BlockModelRenderState;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.item.ItemModelResolver;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.sprite.Material.Baked;
 import net.minecraft.data.AtlasIds;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ParticleStatus;
 import net.minecraft.util.CommonColors;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.transfer.fluid.FluidResource;
@@ -73,46 +81,74 @@ public class RenderNutritionalLiquifier extends MekanismTileEntityRenderer<TileE
             state.pasteTexture = MekanismRenderer.getSinglePicker(MekanismRenderer.getFluidTexture(paste, FluidTextureType.STILL));
         } else {
             state.stage = 0;
+            state.pasteTexture = null;
         }
         state.active = liquifier.getActive();
+        long gameTime = liquifier.getGameTime();
         if (state.active) {
-            long gameTime = liquifier.getGameTime();
             state.bladeRotation = ((gameTime + partialTick) * BLADE_SPEED) % 360;
             state.itemRotation = ((gameTime + partialTick) * ROTATE_SPEED) % 360;
         }
         ItemStack stack = liquifier.getRenderStack();
         if (!stack.isEmpty()) {
-            //TODO - 26.1: Evaluate the seed we are passing, and if we want to use this as the seed for transporters or if maybe we should be using zero here as well?
             int seed = Ints.saturatedCast(state.blockPos.asLong());
             this.itemModelResolver.updateForTopItem(state.item, stack, ItemDisplayContext.GROUND, liquifier.getLevel(), null, seed);
+        } else {
+            state.item.clear();
+        }
+        ParticleStatus particleStatus = Minecraft.getInstance().options.particles().get();
+        if (state.active && !state.item.isEmpty() && particleStatus != ParticleStatus.MINIMAL) {
+            PseudoParticleData pseudoParticles = particles.computeIfAbsent(liquifier, t -> new PseudoParticleData());
+            Level level = liquifier.getLevel();
+            if (level != null && isTickingNormally(liquifier)) {
+                //Don't add or advance particles if the game is paused
+                if (pseudoParticles.lastTick != gameTime) {
+                    pseudoParticles.lastTick = gameTime;
+                    pseudoParticles.particles.removeIf(PseudoParticle::tick);
+                    int rate = particleStatus == ParticleStatus.DECREASED ? 10 : 3;
+                    if (gameTime % rate == 0) {
+                        pseudoParticles.particles.add(new PseudoParticle(state.item, level.getRandom()));
+                    }
+                }
+            }
+            if (pseudoParticles.particles.isEmpty()) {
+                state.particles = Collections.emptyList();
+            } else {
+                List<ParticleRenderState> snapshots = new ArrayList<>(pseudoParticles.particles.size());
+                for (PseudoParticle particle : pseudoParticles.particles) {
+                    snapshots.add(particle.snapshot(partialTick));
+                }
+                state.particles = snapshots;
+            }
+        } else {
+            particles.remove(liquifier);
+            state.particles = Collections.emptyList();
         }
     }
 
     @Override
     public void submit(LiquifierRenderState state, PoseStack poseStack, SubmitNodeCollector nodeCollector, CameraRenderState camera) {
-        if (state.stage != 0) {
+        if (state.stage != 0 && state.pasteTexture != null) {
             RenderResizableCuboid.renderCube(RenderResizableCuboid.SideRender.NOT_DOWN, 0.001F, 0.313F, 0.001F, 0.999F, 0.313F + 0.624F * (state.stage / (float) stages), 0.999F, poseStack, Sheets.translucentBlockSheet(), nodeCollector, state.pasteTint, state.lightCoords, OverlayTexture.NO_OVERLAY, RenderResizableCuboid.FaceDisplay.FRONT, camera.pos, Vec3.atLowerCornerOf(state.blockPos), state.pasteTexture);
         }
-        //TODO - 26.1: rendering
-        /*if (state.active) {
+        if (state.active) {
             //Render the blade at the correct rotation if we are active
             poseStack.pushPose();
             poseStack.translate(0.5, 0.5, 0.5);
             poseStack.mulPose(Axis.YP.rotationDegrees(state.bladeRotation));
             poseStack.translate(-0.5, -0.5, -0.5);
-            nodeCollector.submitModel(
-                  MekanismModelCache.INSTANCE.LIQUIFIER_BLADE.getBakedModel(),
-                  Unit.INSTANCE,
+            nodeCollector.submitBlockModel(
                   poseStack,
-                  Sheets.solidBlockSheet(),
+                  Sheets.cutoutBlockSheet(),
+                  MekanismModelCache.INSTANCE.LIQUIFIER_BLADE.getBakedModel(),
+                  BlockModelRenderState.EMPTY_TINTS,
                   state.lightCoords,
                   OverlayTexture.NO_OVERLAY,
-                  0,//No outline
-                  state.breakProgress
+                  0//No outline
             );
             poseStack.popPose();
         }
-        //Render the item and particle
+        //Render the item and particles
         if (!state.item.isEmpty()) {
             poseStack.pushPose();
             poseStack.translate(0.5, 0.6, 0.5);
@@ -122,34 +158,25 @@ public class RenderNutritionalLiquifier extends MekanismTileEntityRenderer<TileE
             }
             state.item.submit(poseStack, nodeCollector, state.lightCoords, OverlayTexture.NO_OVERLAY, 0);
             poseStack.popPose();
-            if (state.active && Minecraft.getInstance().options.particles().get() != ParticleStatus.MINIMAL) {
-                //TODO - 26.1: Can this be transitioned to being a nodeCollector.submitParticleGroup call?
-                //Render eating particles
-                PseudoParticleData pseudoParticles = particles.computeIfAbsent(tile, t -> new PseudoParticleData());
-                if (isTickingNormally(tile)) {
-                    //Don't add particles if the game is paused
-                    if (pseudoParticles.lastTick != gameTime) {
-                        pseudoParticles.lastTick = gameTime;
-                        pseudoParticles.particles.removeIf(PseudoParticle::tick);
-                    }
-                    int rate = Minecraft.getInstance().options.particles().get() == ParticleStatus.DECREASED ? 10 : 3;
-                    if (gameTime % rate == 0) {
-                        pseudoParticles.particles.add(new PseudoParticle(state.item, tile.getLevel().random));
-                    }
-                }
-                //Render particles
-                VertexConsumer buffer = renderer.getBuffer(MekanismRenderType.NUTRITIONAL_PARTICLE);
+            if (!state.particles.isEmpty()) {
                 poseStack.pushPose();
                 poseStack.translate(0.5, 0.55, 0.5);
-                Matrix4f matrix4f = poseStack.last().pose();
-                for (PseudoParticle particle : pseudoParticles.particles) {
-                    particle.render(matrix4f, buffer, partialTick, state.lightCoords);
-                }
+                Identifier atlasLocation = state.particles.getFirst().atlasLocation();
+                RenderType particleRenderType = TextureAtlas.LOCATION_ITEMS.equals(atlasLocation)
+                      ? MekanismRenderType.NUTRITIONAL_PARTICLE
+                      : MekanismRenderType.NUTRITIONAL_PARTICLE_ATLAS.apply(atlasLocation);
+                Quaternionf orientation = new Quaternionf(camera.orientation);
+                int light = state.lightCoords;
+                List<ParticleRenderState> renderParticles = state.particles;
+                nodeCollector.submitCustomGeometry(poseStack, particleRenderType, (pose, buffer) -> {
+                    Matrix4f matrix4f = pose.pose();
+                    for (ParticleRenderState particle : renderParticles) {
+                        particle.render(matrix4f, buffer, orientation, light);
+                    }
+                });
                 poseStack.popPose();
-            } else {
-                particles.remove(tile);
             }
-        }*/
+        }
     }
 
     @Override
@@ -166,6 +193,25 @@ public class RenderNutritionalLiquifier extends MekanismTileEntityRenderer<TileE
         public int pasteTint = CommonColors.WHITE;
         public RenderResizableCuboid.@Nullable TexturePicker pasteTexture;
         public int stage;
+        public List<ParticleRenderState> particles = Collections.emptyList();
+    }
+
+    public record ParticleRenderState(Identifier atlasLocation, float x, float y, float z, float quadSize, float minU, float maxU, float minV, float maxV) {
+
+        private void render(Matrix4f poseStack, VertexConsumer buffer, Quaternionf quaternion, int light) {
+            renderVertex(poseStack, buffer, quaternion, 1.0F, -1.0F, maxU, maxV, light);
+            renderVertex(poseStack, buffer, quaternion, 1.0F, 1.0F, maxU, minV, light);
+            renderVertex(poseStack, buffer, quaternion, -1.0F, 1.0F, minU, minV, light);
+            renderVertex(poseStack, buffer, quaternion, -1.0F, -1.0F, minU, maxV, light);
+        }
+
+        private void renderVertex(Matrix4f poseStack, VertexConsumer buffer, Quaternionf quaternion, float xOffset, float yOffset, float u, float v, int light) {
+            Vector3f vector3f = new Vector3f(xOffset, yOffset, 0.0F).rotate(quaternion).mul(quadSize).add(x, y, z);
+            buffer.addVertex(poseStack, vector3f.x(), vector3f.y(), vector3f.z())
+                  .setUv(u, v)
+                  .setColor(CommonColors.WHITE)
+                  .setLight(light);
+        }
     }
 
     private static class PseudoParticleData {
@@ -257,39 +303,11 @@ public class RenderNutritionalLiquifier extends MekanismTileEntityRenderer<TileE
             return false;
         }
 
-        public void render(Matrix4f poseStack, VertexConsumer buffer, float partialTicks, int light) {
-            Camera camera = Minecraft.getInstance().getEntityRenderDispatcher().camera;
-            //From SingleQuadParticle#render
-            Quaternionf quaternion = new Quaternionf();
-            FacingCameraMode.LOOKAT_XYZ.setRotation(quaternion, camera, partialTicks);
-
-            //From SingleQuadParticle#renderRotatedQuad
-            float f = (float) Mth.lerp(partialTicks, this.xo, this.x);
-            float f1 = (float) Mth.lerp(partialTicks, this.yo, this.y);
-            float f2 = (float) Mth.lerp(partialTicks, this.zo, this.z);
-            renderRotatedQuad(poseStack, buffer, quaternion, f, f1, f2, light);
-        }
-
-        //Copy of SingleQuadParticle#renderRotatedQuad
-        protected void renderRotatedQuad(Matrix4f poseStack, VertexConsumer buffer, Quaternionf quaternion, float x, float y, float z, int light) {
-            float minU = this.getU0();
-            float maxU = this.getU1();
-            float minV = this.getV0();
-            float maxV = this.getV1();
-            this.renderVertex(poseStack, buffer, quaternion, x, y, z, 1.0F, -1.0F, maxU, maxV, light);
-            this.renderVertex(poseStack, buffer, quaternion, x, y, z, 1.0F, 1.0F, maxU, minV, light);
-            this.renderVertex(poseStack, buffer, quaternion, x, y, z, -1.0F, 1.0F, minU, minV, light);
-            this.renderVertex(poseStack, buffer, quaternion, x, y, z, -1.0F, -1.0F, minU, maxV, light);
-        }
-
-        //Copy of SingleQuadParticle#renderVertex
-        private void renderVertex(Matrix4f poseStack, VertexConsumer buffer, Quaternionf quaternion, float x, float y, float z, float xOffset, float yOffset, float u,
-              float v, int light) {
-            Vector3f vector3f = new Vector3f(xOffset, yOffset, 0.0F).rotate(quaternion).mul(quadSize).add(x, y, z);
-            buffer.addVertex(poseStack, vector3f.x(), vector3f.y(), vector3f.z())
-                  .setUv(u, v)
-                  .setColor(CommonColors.WHITE)
-                  .setLight(light);
+        public ParticleRenderState snapshot(float partialTicks) {
+            float x = (float) Mth.lerp(partialTicks, this.xo, this.x);
+            float y = (float) Mth.lerp(partialTicks, this.yo, this.y);
+            float z = (float) Mth.lerp(partialTicks, this.zo, this.z);
+            return new ParticleRenderState(this.sprite.atlasLocation(), x, y, z, this.quadSize, this.getU0(), this.getU1(), this.getV0(), this.getV1());
         }
 
         protected float getU0() {

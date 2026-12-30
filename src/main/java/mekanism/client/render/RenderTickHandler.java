@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import mekanism.common.base.ProfilerConstants;
 import mekanism.common.block.BlockBounding;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeCustomSelectionBox;
+import mekanism.common.content.gear.IBlastingItem;
 import mekanism.common.item.ItemConfigurator;
 import mekanism.common.item.gear.ItemFlamethrower;
 import mekanism.common.item.gear.ItemMekaSuitArmor;
@@ -46,6 +48,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
@@ -72,6 +75,8 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.CustomBlockOutlineRenderer;
@@ -98,8 +103,6 @@ public class RenderTickHandler {
     private static final Map<BlockState, List<Line>> cachedWireFrames = new Reference2ObjectOpenHashMap<>();
     private static final BoltRenderer boltRenderer = new BoltRenderer();
     private static final Object2BooleanMap<Class<?>> IS_EMI_SCREEN = new Object2BooleanOpenHashMap<>();
-
-    private boolean outliningArea = false;
 
     public static void clearQueued() {
         RadiationOverlay.INSTANCE.resetRadiation();
@@ -157,14 +160,13 @@ public class RenderTickHandler {
         }
     }
 
-    @SubscribeEvent//TODO - 26.1 is this a correct replacement?
+    @SubscribeEvent
     public void renderWorldAfterParticles(RenderLevelStageEvent.AfterTranslucentParticles event) {
         if (boltRenderer.hasBoltsToRender()) {
-            //TODO - 26.1: Figure out if this is still valid as the buffer
-            /*MultiBufferSource.BufferSource renderer = minecraft.renderBuffers().bufferSource();
+            MultiBufferSource.BufferSource renderer = minecraft.renderBuffers().bufferSource();
             LevelRenderState levelState = event.getLevelRenderState();
             boltRenderer.render(levelState.gameTime, MekanismRenderer.getPartialTick(), event.getPoseStack(), renderer, levelState.cameraRenderState.pos);
-            renderer.endBatch(MekanismRenderType.MEK_LIGHTNING);*/
+            renderer.endBatch(MekanismRenderType.MEK_LIGHTNING);
         }
     }
 
@@ -340,29 +342,29 @@ public class RenderTickHandler {
         ProfilerFiller profiler = Profiler.get();
         BlockState blockState = event.getBlockState();
 
-        //todo - 26.1: blasting unit. don't forget translucency check
-            /*profiler.push(ProfilerConstants.AREA_MINE_OUTLINE);
-            // Draw outlines for area mining blocks
-            if (!outliningArea) {
-                ItemStack stack = player.getMainHandItem();
-                if (!stack.isEmpty() && stack.getItem() instanceof IBlastingItem tool) {
-                    Map<BlockPos, BlockState> blocks = tool.getBlastedBlocks(world, player, stack, pos, blockState);
-                    if (!blocks.isEmpty()) {
-                        outliningArea = true;
-                        Vec3 renderView = camera.position();
-                        LevelRenderer levelRenderer = event.getLevelRenderer();
-                        for (Map.Entry<BlockPos, BlockState> block : blocks.entrySet()) {
-                            BlockPos blastingTarget = block.getKey();
-                            // simulate ray tracing results for all block positions
-                            if (!pos.equals(blastingTarget) && todo - 26.1: also move out of here. !ClientHooks.onDrawHighlight(levelRenderer, camera, rayTraceResult.withPosition(blastingTarget), event.getDeltaTracker(), matrix, renderer)) {
-                                levelRenderer.renderHitOutline(matrix, renderer.getBuffer(RenderTypes.lines()), player, renderView.x, renderView.y, renderView.z, blastingTarget, block.getValue());
-                            }
+        profiler.push(ProfilerConstants.AREA_MINE_OUTLINE);
+        // Draw outlines for area mining blocks
+        ItemStack mainHandStack = player.getMainHandItem();
+        if (!mainHandStack.isEmpty() && mainHandStack.getItem() instanceof IBlastingItem tool) {
+            Map<BlockPos, BlockState> blocks = tool.getBlastedBlocks(world, player, mainHandStack, pos, blockState);
+            if (!blocks.isEmpty()) {
+                CollisionContext collisionContext = CollisionContext.of(player);
+                List<AreaMineBlock> outlines = new ArrayList<>(blocks.size());
+                for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
+                    BlockPos blastingTarget = entry.getKey();
+                    if (!pos.equals(blastingTarget)) {
+                        VoxelShape shape = entry.getValue().getShape(world, blastingTarget, collisionContext);
+                        if (!shape.isEmpty()) {
+                            outlines.add(new AreaMineBlock(blastingTarget.immutable(), shape));
                         }
-                        outliningArea = false;
                     }
                 }
+                if (!outlines.isEmpty()) {
+                    event.addCustomRenderer(new AreaMineOutlineHandler(outlines));
+                }
             }
-            profiler.pop();*/
+        }
+        profiler.pop();
 
         profiler.push(ProfilerConstants.MEKANISM_OUTLINE);
         if (!blockState.isAir() && world.getWorldBorder().isWithinBounds(pos)) {
@@ -538,6 +540,44 @@ public class RenderTickHandler {
                 matrix.popPose();
             }
             return true;
+        }
+    }
+
+    private record AreaMineBlock(BlockPos pos, VoxelShape shape) {
+    }
+
+    @NullMarked
+    private static class AreaMineOutlineHandler implements CustomBlockOutlineRenderer {
+
+        private final List<AreaMineBlock> blocks;
+
+        private AreaMineOutlineHandler(List<AreaMineBlock> blocks) {
+            this.blocks = blocks;
+        }
+
+        @Override
+        public boolean render(BlockOutlineRenderState renderState, MultiBufferSource.BufferSource renderer, PoseStack matrix, boolean translucentPass, LevelRenderState levelRenderState) {
+            if (renderState.isTranslucent() == translucentPass) {
+                Vec3 cameraPos = levelRenderState.cameraRenderState.pos;
+                if (renderState.highContrast()) {
+                    VertexConsumer secondaryBuffer = renderer.getBuffer(RenderTypes.secondaryBlockOutline());
+                    for (AreaMineBlock block : blocks) {
+                        ShapeRenderer.renderShape(matrix, secondaryBuffer, block.shape(),
+                              block.pos().getX() - cameraPos.x, block.pos().getY() - cameraPos.y, block.pos().getZ() - cameraPos.z,
+                              CommonColors.BLACK, 7.0F);
+                    }
+                }
+                VertexConsumer buffer = renderer.getBuffer(RenderTypes.lines());
+                int outlineColor = renderState.highContrast() ? CommonColors.HIGH_CONTRAST_DIAMOND : ARGB.black(102);
+                float lineWidth = minecraft.getWindow().getAppropriateLineWidth();
+                for (AreaMineBlock block : blocks) {
+                    ShapeRenderer.renderShape(matrix, buffer, block.shape(),
+                          block.pos().getX() - cameraPos.x, block.pos().getY() - cameraPos.y, block.pos().getZ() - cameraPos.z,
+                          outlineColor, lineWidth);
+                }
+            }
+            //Return false so the primary hovered block's outline still renders
+            return false;
         }
     }
 

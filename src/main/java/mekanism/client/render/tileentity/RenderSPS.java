@@ -1,10 +1,16 @@
 package mekanism.client.render.tileentity;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import mekanism.client.render.lib.effect.BillboardingEffectRenderer;
+import mekanism.client.render.lib.effect.BillboardingEffectRenderer.BillboardRenderData;
 import mekanism.client.render.lib.effect.BoltRenderer;
+import mekanism.client.render.lib.effect.BoltRenderer.BoltQuadSnapshot;
 import mekanism.client.render.tileentity.RenderSPS.SPSRenderState;
 import mekanism.common.base.ProfilerConstants;
 import mekanism.common.content.sps.SPSMultiblockData;
@@ -13,7 +19,6 @@ import mekanism.common.lib.Color;
 import mekanism.common.lib.effect.BoltEffect;
 import mekanism.common.lib.effect.BoltEffect.BoltRenderInfo;
 import mekanism.common.lib.effect.BoltEffect.SpawnFunction;
-import mekanism.common.lib.effect.CustomEffect;
 import mekanism.common.lib.math.Plane;
 import mekanism.common.lib.math.voxel.VoxelCuboid.CuboidSide;
 import mekanism.common.particle.SPSOrbitEffect;
@@ -26,6 +31,7 @@ import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
@@ -34,8 +40,9 @@ import org.jspecify.annotations.Nullable;
 
 public class RenderSPS extends MultiblockTileEntityRenderer<SPSMultiblockData, TileEntitySPSCasing, SPSRenderState> {
 
-    private static final CustomEffect CORE = Util.make(new CustomEffect(MekanismUtils.getResource(ResourceType.RENDER, "energy_effect.png")),
-          core -> core.setColor(Color.rgbai(255, 255, 255, 240)));
+    private static final Identifier CORE_TEXTURE = MekanismUtils.getResource(ResourceType.RENDER, "energy_effect.png");
+    private static final int CORE_GRID_SIZE = 4;
+    private static final int CORE_COLOR = Color.rgbai(255, 255, 255, 240).argb();
     private static final Map<UUID, BoltRenderer> boltRendererMap = new HashMap<>();
     private static final float MIN_SCALE = 0.1F, MAX_SCALE = 4F;
     private static final RandomSource rand = RandomSource.create();
@@ -65,15 +72,17 @@ public class RenderSPS extends MultiblockTileEntityRenderer<SPSMultiblockData, T
               .scale(0.5);
 
         BlockPos pos = state.blockPos;
+        long gameTime = sps.getLevel() != null ? sps.getLevel().getGameTime() : 0L;
+        state.renderTick = (int) gameTime;
         BoltRenderer bolts = boltRendererMap.computeIfAbsent(multiblock.inventoryID, mb -> new BoltRenderer());
 
-        int targetEffectCount = 0;
         boolean tickingNormally = isTickingNormally(sps);
         if (tickingNormally) {
+            int targetEffectCount = 0;
             Vec3 renderCenter = state.center.subtract(pos.getX(), pos.getY(), pos.getZ());
             for (CoilData data : multiblock.coilData.coilMap.values()) {
                 if (data.prevLevel > 0) {
-                    bolts.update(data.coilPos.hashCode(), getBoltFromData(data, pos, renderCenter), partialTick);
+                    bolts.update(data.coilPos.hashCode(), getBoltFromData(data, pos, renderCenter), gameTime, partialTick);
                 }
             }
             if (multiblock.lastReceivedEnergy > 0) {
@@ -85,43 +94,53 @@ public class RenderSPS extends MultiblockTileEntityRenderer<SPSMultiblockData, T
                           .size(0.01F * state.lerpEnergy(0.5F, 5))
                           .lifespan(8)
                           .spawn(SpawnFunction.NO_DELAY);
-                    bolts.update(31 * side.hashCode() + endPos.hashCode(), bolt, partialTick);
+                    bolts.update(31 * side.hashCode() + endPos.hashCode(), bolt, gameTime, partialTick);
                 }
                 targetEffectCount = (int) state.lerpEnergy(10, 120);
             }
+
+            if (sps.orbitEffects.size() > targetEffectCount) {
+                sps.orbitEffects.poll();
+            } else if (sps.orbitEffects.size() < targetEffectCount && rand.nextDouble() < 0.5) {
+                sps.orbitEffects.add(new SPSOrbitEffect(multiblock, state.center));
+            }
         }
 
-        if (sps.orbitEffects.size() > targetEffectCount) {
-            sps.orbitEffects.poll();
-        } else if (sps.orbitEffects.size() < targetEffectCount && rand.nextDouble() < 0.5) {
-            //TODO - 26.1: Do we want to just use the level's random instead?
-            sps.orbitEffects.add(new SPSOrbitEffect(multiblock, state.center));
+        state.boltQuads = bolts.extractSnapshot(gameTime, partialTick, null, tickingNormally);
+        if (state.processed > 0 && state.center != null) {
+            state.coreEffect = new BillboardRenderData(CORE_TEXTURE, CORE_GRID_SIZE, state.center, state.lerpEnergy(MIN_SCALE, MAX_SCALE), CORE_COLOR);
+        } else {
+            state.coreEffect = null;
+        }
+        if (sps.orbitEffects.isEmpty()) {
+            state.orbitEffects = Collections.emptyList();
+        } else {
+            List<BillboardRenderData> orbitSnapshots = new ArrayList<>(sps.orbitEffects.size());
+            for (SPSOrbitEffect effect : sps.orbitEffects) {
+                orbitSnapshots.add(BillboardRenderData.from(effect, partialTick));
+            }
+            state.orbitEffects = orbitSnapshots;
         }
     }
 
     @Override
     public void submit(SPSRenderState state, PoseStack poseStack, SubmitNodeCollector nodeCollector, CameraRenderState camera) {
-        //TODO - 26.1: Figure out how to render these things, should they potentially use the CustomGeometryRenderer thing?
-        // I think the billboarding effects might be able to use a model part, which then might let them be ordered properly in terms of transparency
-        //bolts.render(partialTick, poseStack, renderer);
+        BoltRenderer.submit(state.boltQuads, poseStack, nodeCollector);
 
+        if (state.coreEffect == null && state.orbitEffects.isEmpty()) {
+            return;
+        }
         poseStack.pushPose();
         //Because our center points are the center of the multiblock, we translate back to 0,0,0
-        //TODO - 26.1: Test this is the proper way to handle that we used to shift the billboarding effect renderer by the camera position
-        // when we were batching rendering of billboarding effects
         poseStack.translate(-state.blockPos.getX(), -state.blockPos.getY(), -state.blockPos.getZ());
 
-        if (state.processed > 0 && state.center != null) {
-            //TODO - 26.1: ProfilerConstants.SPS_CORE ?
-            CORE.setPos(state.center);
-            CORE.setScale(state.lerpEnergy(MIN_SCALE, MAX_SCALE));
-            //BillboardingEffectRenderer.render(CORE, camera, renderer, poseStack, renderTick, partialTick);
+        if (state.coreEffect != null) {
+            BillboardingEffectRenderer.submit(state.coreEffect, camera, nodeCollector, poseStack, state.renderTick);
         }
 
-        //TODO - 26.1: ProfilerConstants.SPS_ORBIT ?
-        /*for (SPSOrbitEffect effect : sps.orbitEffects) {
-            BillboardingEffectRenderer.render(effect, camera, renderer, poseStack, renderTick, partialTick);
-        }*/
+        for (BillboardRenderData effect : state.orbitEffects) {
+            BillboardingEffectRenderer.submit(effect, camera, nodeCollector, poseStack, state.renderTick);
+        }
         poseStack.popPose();
     }
 
@@ -150,6 +169,11 @@ public class RenderSPS extends MultiblockTileEntityRenderer<SPSMultiblockData, T
         public Vec3 center;
         public double processed;
         public float energyScale;
+        public int renderTick;
+        public List<BoltQuadSnapshot> boltQuads = Collections.emptyList();
+        @Nullable
+        public BillboardRenderData coreEffect;
+        public List<BillboardRenderData> orbitEffects = Collections.emptyList();
 
         public void setProcessed(double processed) {
             this.processed = processed;

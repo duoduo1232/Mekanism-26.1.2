@@ -1,15 +1,19 @@
 package mekanism.client.render.transmitter;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import mekanism.client.render.MekanismRenderer;
 import mekanism.client.render.transmitter.TransmitterRenderState.ConductorRenderState;
 import mekanism.common.base.ProfilerConstants;
 import mekanism.common.content.network.transmitter.ThermodynamicConductor;
 import mekanism.common.tile.transmitter.TileEntityThermodynamicConductor;
 import mekanism.common.util.HeatUtils;
+import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -30,27 +34,18 @@ public class RenderThermodynamicConductor extends RenderTransmitterBase<TileEnti
         super.extractRenderState(conductor, state, partialTick, cameraPosition, breakProgress);
         ThermodynamicConductor transmitter = conductor.getTransmitter();
         state.tempColor = HeatUtils.getColorFromTemp(transmitter.getTemperature(), transmitter.getBaseColor()).argb();
+        extractConnectionContents(conductor, state);
     }
 
     @Override
     public void submit(ConductorRenderState state, PoseStack poseStack, SubmitNodeCollector nodeCollector, CameraRenderState camera) {
-        poseStack.pushPose();
-        poseStack.translate(0.5, 0.5, 0.5);
-        //TODO - 26.1: What submit do we want to be using
-        /*nodeCollector.submitModelPart(
-              this.model,
-              poseStack,
-              //TODO - 26.1: Is this the correct render type to be using? It used to be translucent cull
-              RenderTypes.entityTranslucent(MekanismRenderer.heatIcon.contents().name()),
-              //TODO - 26.1: I believe in the past we used LightTexture.FULL_BRIGHT for the model box, check which looks better state.lightCoords
-              LightCoordsUtil.FULL_BRIGHT,
-              OverlayTexture.NO_OVERLAY,
-              //TODO - 26.1: Do we need to pass the texture here as well, or not?
-              MekanismRenderer.heatIcon,
-              state.tempColor,
-              state.breakProgress//TODO - 26.1: Should we be rendering the crumbling overlay here?
-        );*/
-        poseStack.popPose();
+        if (MekanismRenderer.heatIcon != null) {
+            poseStack.pushPose();
+            poseStack.translate(0.5, 0.5, 0.5);
+            renderModel(poseStack, nodeCollector, Sheets.translucentBlockSheet(), state.tempColor, LightCoordsUtil.FULL_BRIGHT,
+                  OverlayTexture.NO_OVERLAY, MekanismRenderer.heatIcon, state.connectionContents);
+            poseStack.popPose();
+        }
     }
 
     @Override

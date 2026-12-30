@@ -50,15 +50,22 @@ public class RenderMechanicalPipe extends RenderTransmitterBase<TileEntityMechan
         super.extractRenderState(pipe, state, partialTick, cameraPosition, breakProgress);
         MechanicalPipe transmitter = pipe.getTransmitter();
         FluidNetwork network = transmitter.getTransmitterNetwork();
-        if (network == null) {//TODO - 26.1: Does this race condition still exist?
+        if (network == null) {
+            state.fluidTexture = null;
+            state.fluidSprite = null;
+            state.connectionContents = null;
             return;//race conditions, yay
         }
         FluidResource fluidType = network.getLastType();
         if (fluidType.isEmpty()) {
+            state.fluidTexture = null;
+            state.fluidSprite = null;
+            state.connectionContents = null;
             return;//Shouldn't be the case but validate it
         }
         state.currentScale = network.currentScale;
-        state.fluidTexture = MekanismRenderer.getSinglePicker(MekanismRenderer.getFluidTexture(fluidType, FluidTextureType.STILL));
+        state.fluidSprite = MekanismRenderer.getFluidTexture(fluidType, FluidTextureType.STILL);
+        state.fluidTexture = MekanismRenderer.getSinglePicker(state.fluidSprite);
         state.fluidTint = MekanismRenderer.getColorARGB(fluidType, state.currentScale);
 
         int stage = Math.max(3, ModelRenderer.getStage(fluidType, STAGES, state.currentScale));
@@ -185,14 +192,12 @@ public class RenderMechanicalPipe extends RenderTransmitterBase<TileEntityMechan
             RenderResizableCuboid.renderCube(state.coreSideRender, min, 0.25F + OFFSET, min, max, 0.25F + OFFSET + stageRatio, max, poseStack, Sheets.translucentBlockSheet(), nodeCollector, state.fluidTint, state.glow, OverlayTexture.NO_OVERLAY, RenderResizableCuboid.FaceDisplay.FRONT, camera.pos, Vec3.atLowerCornerOf(state.blockPos), state.fluidTexture);
         }
 
-        //todo - 26.1: rendering
-        if (state.connectionContents != null && !state.connectionContents.isEmpty()) {
-            /*poseStack.pushPose();
+        if (state.connectionContents != null && !state.connectionContents.isEmpty() && state.fluidSprite != null) {
+            poseStack.pushPose();
             poseStack.translate(0.5, 0.5, 0.5);
-            renderModel(state, poseStack, buffer, ARGB.redFloat(state.fluidTint), ARGB.greenFloat(state.fluidTint), ARGB.blueFloat(state.fluidTint),
-                  ARGB.alphaFloat(state.fluidTint), state.glow, OverlayTexture.NO_OVERLAY,
-                  state.fluidTexture, state.connectionContents);
-            poseStack.popPose();*/
+            renderModel(poseStack, nodeCollector, Sheets.translucentBlockSheet(), state.fluidTint, state.glow, OverlayTexture.NO_OVERLAY,
+                  state.fluidSprite, state.connectionContents);
+            poseStack.popPose();
         }
     }
 
